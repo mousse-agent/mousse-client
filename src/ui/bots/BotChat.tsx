@@ -112,6 +112,7 @@ import { forgetDraftOrigin } from '../lib/draftAttachments'
 import { keepInPlace } from '../lib/keepInPlace'
 import { firstRow, OpeningContext, useOpening } from '../lib/readingPlace'
 import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
+import { BOT_BUBBLES, useSentPop } from '../hooks/useSentPop'
 import { useTopRoom } from '../hooks/useTopRoom'
 import { quotedAs, quoteLine, withAppletNames, type QuotedAs } from './quoteWords'
 import { BotSettingsLine } from './BotSettingsLine'
@@ -1245,7 +1246,7 @@ export function BotChat({
     const first = firstNew.current ? shownRef.current.find((row) => row.kind === 'message' && messageKey(row.message) === key) : undefined
     return { id: key, reply: first?.kind === 'message' && scroller.current ? rowIn(scroller.current, first.message.id) : null }
   }, [])
-  const { following, away, setFollowing, toEnd: followToEnd, land } = useFollowEnd(scroller, transcript, newest)
+  const { following, away, setFollowing, toEnd: followToEnd, land, glide } = useFollowEnd(scroller, transcript, newest)
   /** What the reader looked at just before older messages come in front, until they are drawn. */
   const readingRow = useRef<ReturnType<typeof firstRow>>()
   /** Lets go of the row held in place after older messages came in. */
@@ -1584,6 +1585,7 @@ export function BotChat({
     foldsSeen.current = openIds
     setFollowing(isAtEnd(element))
   }, [openIds, setFollowing])
+  useSentPop(transcript, useMemo(() => allPending.map(({ id, at }) => ({ id, at: Date.parse(at) })), [allPending]), BOT_BUBBLES, glide)
   const seenSeq = useRef<number>()
   const writingNow = writing.at(-1)?.id
   /** The words last seen being written at the chat's end (`messageKey`): posted, they are not new. */

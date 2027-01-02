@@ -1369,14 +1369,17 @@ export function describeTurnProgress(replies: ChatItem[], phase: string | undefi
   if (last?.tool && !last.tool.interrupted && isActivity(last)) return finishedCall(last as ChatItem & { tool: ChatToolCall })
   if (setup || step?.kind === 'starting') return { kind: 'starting', label: startingLabel(setup) }
   if (step?.kind === 'waiting') return WAITING
+  // The words being written are on screen, and say it themselves, also while the turn wraps up under them.
+  const writes = last?.role === 'assistant' && (last.kind ?? 'message') === 'message' && !!last.text.trim()
   switch (phase) {
     case 'streaming':
+      if (writes) return null
       // Under a steer it has read, the answer to that is what is waited for.
       return last?.role === 'user' ? WAITING : { kind: 'writing', label: 'Writing…' }
     case 'tool_running':
       return { kind: 'running-tool', label: 'Running tools…' }
     case 'finalizing':
-      return { kind: 'finishing', label: 'Thinking…' }
+      return writes ? null : { kind: 'finishing', label: 'Thinking…' }
     case 'thinking':
       return replies.length ? { kind: 'thinking', label: 'Thinking…' } : WAITING
     case 'queued':

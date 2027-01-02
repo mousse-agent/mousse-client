@@ -307,7 +307,7 @@ describe('chat', () => {
         return new Promise<void>((resolve) => { run = () => resolve(real.call(this, threadId, text, options)) })
       })
       try {
-        const { container } = renderApp({ signedIn: true, routes: thread('t-voices') })
+        const { container } = renderApp({ signedIn: true, tickMs: 60_000, routes: thread('t-voices') })
         await sendMessage('Add a voice picker')
         const row = (await screen.findByText('Add a voice picker')).closest('[data-role="user"]')!
         expect(row.getAttribute('data-item-id')).toMatch(/^pending:send:/)

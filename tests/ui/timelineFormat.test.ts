@@ -276,7 +276,10 @@ describe('timeline format', () => {
     // One that was stopped part way did not do it.
     for (const name of ['Edit', 'Bash']) expect(describeTurnProgress([call('i', name, { command: 'make', file_path: 'a.ts' }, { tool: tool(name, { input: { command: 'make', file_path: 'a.ts' }, interrupted: true }) })], 'thinking', false)?.label).toBe('Thinking…')
     // Text after it, or a thought, is what the turn does now.
-    expect(describeTurnProgress([bash, item('a', { kind: 'message', text: 'All' , status: 'streaming' })], 'streaming', false)?.label).toBe('Writing…')
+    expect(describeTurnProgress([], 'streaming', false)?.label).toBe('Writing…')
+    // Words on screen say themselves that they are written, also while the turn wraps up under them.
+    for (const phase of ['streaming', 'finalizing']) expect(describeTurnProgress([bash, item('a', { kind: 'message', text: 'All' , status: 'streaming' })], phase, false)).toBeNull()
+    expect(describeTurnProgress([bash], 'finalizing', false, { step: { kind: 'waiting' } })?.kind).toBe('ran-tool')
     expect(describeTurnProgress([bash], 'thinking', false, { step: { kind: 'reasoning' } })?.label).toBe('Thinking…')
     const running = (id: string) => call(id, 'Bash', { command: `run ${id}` }, { status: 'streaming' })
     expect(describeTurnProgress([running('1'), running('2'), running('3')], 'tool_running', false)).toMatchObject({ label: 'Running Bash…', detail: 'run 3', more: 2 })

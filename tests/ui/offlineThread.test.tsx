@@ -20,7 +20,8 @@ const workLine = () => screen.getAllByTestId('work-status').at(-1)!
 
 describe('a thread that works when its computer goes offline', () => {
   it('stops saying Working and counting once the phone gives up on the computer, and goes on when it is back', async () => {
-    const { connection, container } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    // Its words come slowly: while they are written, they say themselves that the agent works.
+    const { connection, container } = renderApp({ signedIn: true, tickMs: 600_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
     const fake = connection as FakeMousseConnection
     await screen.findByTestId('turn-progress')
     const title = () => within(container.querySelector<HTMLElement>('.m-topbar')!)
@@ -68,7 +69,7 @@ describe('a thread that works when its computer goes offline', () => {
 
   it('leaves the room of what it was doing, so the text above it stays where it is', async () => {
     const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.className === 'm-tl-live__lines' ? 28 : 0 })
-    const { connection, container } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
+    const { connection, container } = renderApp({ signedIn: true, tickMs: 600_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
     const fake = connection as FakeMousseConnection
     await screen.findByTestId('turn-progress')
     const live = () => container.querySelector<HTMLElement>('.m-tl-live')!

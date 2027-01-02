@@ -597,12 +597,19 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
   @starting-style {
     .m-md[data-streaming] > * { opacity: 0; }
   }
+  /* The words that join a block of a reply being written (wordFades.ts). Only new ones are marked new. */
+  .m-word { transition: opacity 300ms ease-out; }
+  @starting-style {
+    .m-word[data-new] { opacity: 0; }
+  }
 }
 .m-tl-note { color: var(--an-foreground-muted); font-size: 13px; }
 
 /* Message toolbar: always visible on touch, quiet until used. */
 .m-tl-toolbar { display: flex; align-items: center; gap: 2px; min-height: 28px; color: var(--an-foreground-muted); }
 .m-tl-toolbar--user { justify-content: flex-end; }
+/* A reply's own, while its last words are still being written over it. */
+.m-tl-toolbar[data-waits] { visibility: hidden; }
 .m-tl-toolbar__time { margin-right: 4px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--an-foreground-muted); }
 .m-tl-steering { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* How long a steer waits, and Send now: a long command is cut, these never are. */

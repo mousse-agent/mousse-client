@@ -1,7 +1,7 @@
 // Markdown for replies, thoughts and plans, styled like the desktop's `an-md-*` rules
 // (agent-elements/markdown.tsx). marked only tokenizes; every token renders as a React element,
 // so raw HTML in a reply shows as text and never runs.
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Token, Tokens, TokensList } from 'marked'
 import { copyText, openLink, safeHref } from './actions'
 import { lexInWorker, useHighlight } from './useHighlight'
@@ -10,6 +10,8 @@ import { ReplyMarkdownImage, WebImage } from './ReplyImages'
 import { isThreadPictureSource } from './replyImageSources'
 import { linkLabel, parseMousseLink } from '../lib/mousseLinks'
 import { lexMarkdown, lexRaw } from './markdownLexer'
+import { mapTokens } from './mapTokens'
+import { fadeWords, type FadingCode, type FadingText, type WordFades } from './wordFades'
 
 export { keepLiteralBackslashes } from './markdownLexer'
 import { MousseLinkChip } from '../links/MousseLinks'
@@ -218,8 +220,10 @@ function inline(tokens: Token[] | undefined, key = '', inLink = false): ReactNod
 function inlineToken(token: Token, key: string, inLink = false): ReactNode {
   switch (token.type) {
     case 'text': {
-      const text = token as Tokens.Text
-      return text.tokens?.length ? <span key={key}>{inline(text.tokens, key, inLink)}</span> : decode(text.text)
+      const text = token as Tokens.Text | FadingText
+      if (text.tokens?.length) return <span key={key}>{inline(text.tokens, key, inLink)}</span>
+      if (!('steps' in text)) return decode(text.text)
+      return <Fragment key={key}>{text.stands}{text.steps.map((step) => <span key={step.from} className="m-word" data-new={step.fresh || undefined}>{step.text}</span>)}</Fragment>
     }
     case 'escape': {
       const { text, names } = token as Tokens.Escape & { names?: boolean }
@@ -231,8 +235,10 @@ function inlineToken(token: Token, key: string, inLink = false): ReactNode {
       return <em key={key}>{inline((token as Tokens.Em).tokens, key, inLink)}</em>
     case 'del':
       return <del key={key}>{inline((token as Tokens.Del).tokens, key, inLink)}</del>
-    case 'codespan':
-      return <code key={key} className="m-md-code">{(token as Tokens.Codespan).text}</code>
+    case 'codespan': {
+      const code = token as Tokens.Codespan | FadingCode
+      return <code key={key} className={'fresh' in code ? 'm-md-code m-word' : 'm-md-code'} data-new={('fresh' in code && code.fresh) || undefined}>{code.text}</code>
+    }
     case 'br':
       return <br key={key} />
     case 'mousseBareLink': {
@@ -394,6 +400,12 @@ export interface MarkdownProps {
   literalHtml?: boolean
   /** The live reply: blocks that appear in it fade in (timeline.css). */
   streaming?: boolean
+  /** The live reply written out word by word (ReplyText.tsx): the words that join a block fade in too. */
+  words?: boolean
+  /** What this text adds was there before the reader: it shows with no fade. */
+  still?: boolean
+  /** Told which text is on screen, once it is, before it is painted. */
+  onDrawn?(text: string): void
   /**
    * Draw a settled text over LONG_TEXT in part, with a button for the rest. Only where nothing
    * searches the drawn text (a bot chat's Find in chat does), so a match is never hidden.
@@ -439,10 +451,11 @@ export function shortenedText(input: string, limit = LONG_TEXT): string | undefi
 }
 
 /**
- * Tokens for `source`. Cached texts and the first draw lex in place; after that, where a worker exists,
- * a changed text (a streaming reply's next tokens) lexes in the worker while the last tokens stay drawn.
+ * Tokens for `source`, and the text they are of: the last one read while the worker reads this one. Cached texts and the
+ * first draw lex in place; after that, where a worker exists, a changed text (a streaming reply's next tokens) lexes in
+ * the worker while the last tokens stay drawn.
  */
-function useTokens(source: string, keep: boolean): Token[] {
+function useTokens(source: string, keep: boolean): { tokens: Token[]; of?: string } {
   const [shown, setShown] = useState<{ source: string; tokens: Token[] } | undefined>(undefined)
   const cached = markdownTokens.get(source)
   const needsWork = !cached && shown !== undefined && shown.source !== source && typeof Worker !== 'undefined'
@@ -474,7 +487,7 @@ function useTokens(source: string, keep: boolean): Token[] {
     // shown is read only to skip a needless update.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [direct, source, keep])
-  return direct ?? shown?.tokens ?? []
+  return direct ? { tokens: direct, of: source } : { tokens: shown?.tokens ?? [], of: shown?.source }
 }
 
 /**
@@ -482,49 +495,23 @@ function useTokens(source: string, keep: boolean): Token[] {
  * Copies what it changes: the tokens may be shared through the cache.
  */
 export function withLiteralHtml(tokens: Token[]): Token[] {
-  const convert = (list: Token[] | undefined): Token[] | undefined => {
-    if (!list) return list
-    let changed = false
-    const out = list.map((token) => {
-      const next = literal(token)
-      if (next !== token) changed = true
-      return next
-    })
-    return changed ? out : list
-  }
-  const literal = (token: Token): Token => {
-    if (token.type === 'html' && !(token as Tokens.HTML).block) return { type: 'escape', raw: token.raw, text: token.raw } as Tokens.Escape
-    let copy: Token = token
-    const set = (key: string, value: unknown) => {
-      if (copy === token) copy = { ...token }
-      ;(copy as unknown as Record<string, unknown>)[key] = value
-    }
-    if ('tokens' in token && token.tokens) {
-      const tokens = convert(token.tokens)
-      if (tokens !== token.tokens) set('tokens', tokens)
-    }
-    if (token.type === 'list') {
-      const items = (token as Tokens.List).items
-      const next = items.map((item) => {
-        const tokens = convert(item.tokens)!
-        return tokens === item.tokens ? item : { ...item, tokens }
-      })
-      if (next.some((item, index) => item !== items[index])) set('items', next)
-    }
-    if (token.type === 'table') {
-      const table = token as Tokens.Table
-      const cell = (value: Tokens.TableCell) => {
-        const tokens = convert(value.tokens)!
-        return tokens === value.tokens ? value : { ...value, tokens }
-      }
-      const header = table.header.map(cell)
-      const rows = table.rows.map((row) => row.map(cell))
-      if (header.some((value, index) => value !== table.header[index])) set('header', header)
-      if (rows.some((row, rowIndex) => row.some((value, index) => value !== table.rows[rowIndex]![index]))) set('rows', rows)
-    }
-    return copy
-  }
-  return convert(tokens)!
+  return mapTokens(tokens, (token) => (token.type === 'html' && !(token as Tokens.HTML).block ? { type: 'escape', raw: token.raw, text: token.raw } as Tokens.Escape : token))
+}
+
+/** The reader is selecting words somewhere. Read without the words themselves, which would lay the page out. */
+const selecting = (): boolean => window.getSelection?.()?.isCollapsed === false
+
+/** The tokens of a reply being written, with the words that fade in marked; once it is written, as they were drawn last. */
+function useWordFades(tokens: Token[], on: boolean, still: boolean): Token[] {
+  const last = useRef<WordFades>()
+  const fades = useMemo(() => {
+    if (!on) return last.current?.source === tokens ? last.current : undefined
+    return fadeWords(tokens, lastContent(tokens), last.current, { still, hold: selecting(), now: performance.now(), words: decode })
+    // `still` is that of the text drawn: it changes with it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tokens, on])
+  useEffect(() => { last.current = fades }, [fades])
+  return fades?.tokens ?? tokens
 }
 
 /** Markdown a view has read itself (a Group's messages, groups/groupWords.ts). */
@@ -532,18 +519,20 @@ export function MarkdownBlocks({ tokens, className }: { tokens: Token[]; classNa
   return <div className={`m-md ${className}`}>{blocks(tokens)}</div>
 }
 
-export const Markdown = memo(function Markdown({ text, className = '', streaming, shorten, literalHtml }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, className = '', streaming, words = false, still = false, shorten, literalHtml, onDrawn }: MarkdownProps) {
   const [full, setFull] = useState(false)
   const short = useMemo(() => (!shorten || streaming || full ? undefined : shortenedText(text)), [shorten, streaming, full, text])
   const source = short ?? text
-  const lexed = useTokens(source, !streaming)
+  const { tokens: lexed, of } = useTokens(source, !streaming)
   const written = useRef<Token[]>()
   const kept = useMemo(() => (readByWorker.has(lexed) ? keepWritten(written.current, lexed) : lexed), [lexed])
   useEffect(() => { written.current = kept }, [kept])
-  const tokens = useMemo(() => (literalHtml ? withLiteralHtml(kept) : kept), [literalHtml, kept])
+  const literal = useMemo(() => (literalHtml ? withLiteralHtml(kept) : kept), [literalHtml, kept])
+  const tokens = useWordFades(literal, words, still)
   const drawn = useMemo(() => textBlocks(tokens, !!streaming), [tokens, streaming])
+  useLayoutEffect(() => { if (of !== undefined) onDrawn?.(of) }, [of, onDrawn])
   return (
-    <div className={`m-md ${className}`.trim()} data-streaming={streaming || undefined}>
+    <div className={`m-md ${className}`.trim()} data-streaming={(streaming && !still) || undefined}>
       {drawn}
       {short !== undefined && (
         <button type="button" className="m-md-more" onClick={() => setFull(true)}>

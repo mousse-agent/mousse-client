@@ -41,6 +41,8 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   &steerReadMs=8000  (a steered message waits that long before the running reply reads it, as while a command runs)
  *   &steerWaitsFor=npm+test  (with it, a waiting steer says it waits for that command, and Send now ends the wait)
  *   &tickMs=600  (a reply writes its next words that often, 60 by default, so one can be watched for longer)
+ *   &tickWords=12  (it gets that many words each time, one by default: &tickMs=900&tickWords=12 is an agent that writes in
+ *     pieces, &tickMs=900&tickWords=400 one that writes pages at once)
  *   &workMs=3000  (what the redesign thread runs in the background changes that often, then ends, and more starts)
  *   &longReply=6  (a message sent is answered with a reply of that many long parts, to measure one as it grows)
  *   &latencyMs=600  (each call to the computer takes that long; 250 by default)

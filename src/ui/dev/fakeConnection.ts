@@ -1247,12 +1247,14 @@ export class FakeSession implements ComputerSession {
     const words = fullText.split(/(\s+)/)
     const item = this.itemsFor(threadId).find((entry) => entry.id === itemId)
     if (!item) return
+    const wordsAtOnce = Number(new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('tickWords')) || 1
     let index = Math.max(0, words.join('').startsWith(item.text) ? fullText.slice(0, item.text.length).split(/(\s+)/).length : 0)
     const timer = setInterval(() => {
       if (index >= words.length) {
         clearInterval(timer)
         this.streams.delete(threadId)
         this.runIds.delete(threadId)
+        this.turnNow.delete(threadId)
         Object.assign(item, replyWords(fullText))
         item.status = 'done'
         const thread = this.threads.find((entry) => entry.id === threadId)
@@ -1265,7 +1267,8 @@ export class FakeSession implements ComputerSession {
         this.drain(threadId)
         return
       }
-      index += 2
+      index += wordsAtOnce * 2
+      this.turnNow.set(threadId, { phase: 'streaming' })
       Object.assign(item, replyWords(words.slice(0, index).join(''), true))
       this.emit(threadId)
     }, this.opts.tickMs)
