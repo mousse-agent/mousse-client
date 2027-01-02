@@ -9,6 +9,7 @@ import { dropMedia, mediaNotIn, mediaOf } from '../lib/mediaCache'
 import { handOverComposers, noteComputerBots, returnToComposer } from '../lib/composerPrefs'
 import { handOverShares } from '../share/shareHandover'
 import { dropKept } from '../github/drafts'
+import { forgetOpenPullRequests } from '../github/useOpenPullRequests'
 import { forgetPages } from '../github/usePage'
 import { dropDraftAttachments } from '../lib/draftAttachments'
 import { dropMediaThumbs } from '../lib/mediaThumbs'
@@ -101,6 +102,7 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
     if (change?.handedOver) void dropDraftAttachments(handOverComposers(nodeId, ((store?.view().lists ?? cache.read('', nodeId))?.bots ?? []).map((bot) => bot.id)))
     if (state === 'ended') {
       forgetPages(nodeId)
+      forgetOpenPullRequests(nodeId)
       void dropMedia(mediaOf(nodeId))
       dropMediaThumbs(mediaOf(nodeId))
       dropAppletSources(threadIn(nodeId))

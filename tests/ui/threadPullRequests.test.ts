@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asShown, byRepository, checksOf, identityOf, isSamePullRequest, pullRequestsMark, standing, stateCounts, threadPullRequestsOf, type ThreadPullRequest } from '../../src/github/threadPullRequests'
+import { asShown, byRepository, checksOf, findPullRequests, identityOf, isSamePullRequest, openPullRequestsOf, pullRequestsMark, standing, stateCounts, threadPullRequestsOf, withKnownChecks, type ThreadPullRequest } from '../../src/github/threadPullRequests'
 
 const counts = (over: Partial<NonNullable<ThreadPullRequest['checkCounts']>>) => ({ passed: 0, failed: 0, pending: 0, waiting: 0, total: 3, ...over })
 const pull = (number: number, state?: ThreadPullRequest['state'], over: Partial<ThreadPullRequest> = {}): ThreadPullRequest => ({ number, url: `https://github.com/acme/garden/pull/${number}`, nameWithOwner: 'acme/garden', ...(state ? { state } : {}), ...over })
@@ -55,5 +55,23 @@ describe('a thread’s pull requests', () => {
     const own = { ...pull(7), url: 'https://code.acme.example/acme/garden/pull/7' }
     expect(identityOf(own)).toEqual({ host: 'code.acme.example', nameWithOwner: 'acme/garden', number: 7, url: own.url })
     expect([isSamePullRequest(own, identityOf(own)), isSamePullRequest(own, identityOf(pull(7))), isSamePullRequest(pull(7), { host: 'github.com', nameWithOwner: 'Acme/Garden', number: 7 })]).toEqual([true, false, true])
+  })
+})
+
+describe('a project’s open pull requests', () => {
+  const list = openPullRequestsOf([
+    { number: 9, title: 'Water the beds', url: 'https://github.com/Acme/Garden/pull/9', isDraft: false, author: 'noor', headRefName: 'feat/water', updatedAt: '2026-12-08T10:00:00Z' },
+    { number: 12, title: 'Update seeds', url: 'https://github.com/Acme/Garden/pull/12', isDraft: true, author: 'seed-helper[bot]', headRefName: 'deps/seeds', updatedAt: '2026-12-07T10:00:00Z' },
+    { number: 3, title: 'Not a page', url: 'javascript:alert(1)' },
+  ])
+
+  it('have how the checks stand of those the threads know, as last heard', () => {
+    const known = [pull(9, 'open', { checkCounts: counts({ failed: 1 }), askedAt: 200 }), pull(9, 'open', { checkCounts: counts({ passed: 3 }), askedAt: 100 }), pull(12, 'open')]
+    expect(withKnownChecks(list, known).map(({ number, isDraft, checkCounts }) => [number, isDraft, checkCounts?.failed])).toEqual([[9, undefined, 1], [12, true, undefined]])
+  })
+
+  it('are found by number, title, author or branch', () => {
+    const found = (query: string) => findPullRequests(list, query).map(({ number }) => number)
+    expect([found(' '), found('#12'), found('beds WATER'), found('helper'), found('deps/'), found('water seeds')]).toEqual([[9, 12], [12], [9], [12], [12], []])
   })
 })

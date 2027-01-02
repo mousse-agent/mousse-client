@@ -145,11 +145,14 @@ function refusal(error: unknown): NetError {
   // Why a refusal happened when the computer says (a `forbidden` one's `capability`, `work_off`), else its code.
   const why = typeof reason === 'string' && /^[a-z_]{1,64}$/.test(reason) ? reason : word
   // The file a refused message names (`file_unsupported`, `file_too_large`), so the phone can point at it, and what an
-  // archive would stop (`thread_busy`), so it can say so.
-  const { file, blockers } = obj(details)
+  // archive would stop (`thread_busy`), so it can say so. And why GitHub was not read (`gh-missing`, `rate-limited`, ...),
+  // with when it can be again.
+  const { file, blockers, reason: cause, resetAt } = obj(details)
   const kept = {
     ...(typeof file === 'string' && file.length <= 1024 ? { file } : {}),
     ...(Array.isArray(blockers) ? { blockers } : {}),
+    ...(typeof cause === 'string' && cause.length <= 64 ? { reason: cause } : {}),
+    ...(typeof resetAt === 'string' && resetAt.length <= 64 ? { resetAt } : {}),
   }
   return new NetError(word, typeof message === 'string' && message.trim() ? message : word, { reason: why, ...(Object.keys(kept).length ? { details: kept } : {}) })
 }

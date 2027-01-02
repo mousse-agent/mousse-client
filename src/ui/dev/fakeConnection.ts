@@ -477,6 +477,11 @@ export class FakeSession implements ComputerSession {
     this.files = new FakeFiles(opts.latencyMs)
     this.panels = new FakeThreadPanels(opts.latencyMs)
     this.github = new FakeGitHub(opts.latencyMs)
+    this.github.tell = (threadId, line) => {
+      const item = toChatItem({ id: `w${this.nextId++}`, role: 'system', content: `<pull_request_update>${line}</pull_request_update>`, noticeLine: line, timestamp: new Date().toISOString() })
+      if (item) this.itemsFor(threadId).push(item)
+      this.emit(threadId)
+    }
     this.git = new FakeThreadGit(opts.latencyMs, (threadId) => this.isActive(threadId), this.github)
     this.panels.uncommitted = (threadId, path) => this.git.sides(threadId, path)
     this.quickActions = new FakeQuickActions(opts.latencyMs)
