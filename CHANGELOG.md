@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When agents send each other their full answers, the message shows the words alone, without the tags around them.
 - Paste a key into a Group and the message box warns you that whoever reads it can use it. One tap takes it out.
 - When your bot asks before it sends something you asked for in a Group, the card says which Group and channel it was.
 - Tap the quote above a message in a bot's chat and the exact words it quotes light up, not the whole message.
