@@ -1,6 +1,7 @@
 import { createContext, Fragment, useContext, type ReactNode } from 'react'
 import { Reply } from './icons'
 import '../theme/quotes.css'
+import type { SentQuoteSource } from '../../connection/quoteSources'
 import { quoteSource, splitSentMessage } from '../lib/composerQuotes'
 import type { QuoteRef } from '../lib/quoteMatch'
 
@@ -19,15 +20,15 @@ export function replyLabel(words: string): string {
 }
 
 /** What a quote asks to be shown: its words, the message this phone knows they came from, and the message quoting them. */
-function quoteRef(text: string, from: string | undefined, id = quoteSource(text)): QuoteRef {
-  return { text, ...(id ? { id } : {}), ...(from ? { from } : {}) }
+function quoteRef(text: string, from: string | undefined, id = quoteSource(text), place?: QuoteRef['place']): QuoteRef {
+  return { text, ...(id ? { id } : {}), ...(from ? { from } : {}), ...(place ? { place } : {}) }
 }
 
 /**
  * A quote a sent message replied to (the desktop's SentQuotePill), in its place among the message's words: the reply
- * mark and the quoted words, cut to three lines. Tapping it goes to the message it came from (`sourceId` when known).
+ * mark and the quoted words, cut to three lines. Tapping it goes to the message it came from (`source` when known).
  */
-export function SentQuotePill({ text, messageId, sourceId }: { text: string; messageId?: string; sourceId?: string }) {
+export function SentQuotePill({ text, messageId, source }: { text: string; messageId?: string; source?: SentQuoteSource }) {
   const show = useContext(ShowQuotedContext)
   const words = useContext(QuoteWordsContext)(text)
   const content = (
@@ -38,7 +39,7 @@ export function SentQuotePill({ text, messageId, sourceId }: { text: string; mes
   )
   if (show) {
     return (
-      <button type="button" className="m-sent-quote" aria-label={replyLabel(words)} onClick={() => show(quoteRef(text, messageId, sourceId))}>
+      <button type="button" className="m-sent-quote" aria-label={replyLabel(words)} onClick={() => show(quoteRef(text, messageId, source?.messageId, source))}>
         {content}
       </button>
     )
@@ -86,17 +87,17 @@ export function ReplyChip({ text, messageId, sourceId, className = '' }: { text:
 
 /**
  * A sent message's words with each quote it replied to drawn as a pill. The words themselves are what the agent got:
- * every quote as a Markdown quote, in a paragraph of its own (`lib/composerQuotes.ts`). `sourceOf`: the message the
- * quote at that place among them came from, when the message says so.
+ * every quote as a Markdown quote, in a paragraph of its own (`lib/composerQuotes.ts`). `sourceOf`: where the quote at
+ * that place among them was selected, when the message says so.
  */
-export function WithSentQuotes({ text, messageId, sourceOf, render }: { text: string; messageId?: string; sourceOf?(quote: number): string | undefined; render(text: string): ReactNode }) {
+export function WithSentQuotes({ text, messageId, sourceOf, render }: { text: string; messageId?: string; sourceOf?(quote: number): SentQuoteSource | undefined; render(text: string): ReactNode }) {
   const segments = splitSentMessage(text)
   const placeOf = (index: number) => segments.slice(0, index).filter((segment) => segment.kind === 'quote').length
   if (segments.length === 1 && segments[0]!.kind === 'text') return <>{render(text)}</>
   return (
     <>
       {segments.map((segment, index) => (
-        <Fragment key={index}>{segment.kind === 'quote' ? <SentQuotePill text={segment.text} messageId={messageId} sourceId={sourceOf?.(placeOf(index))} /> : render(segment.text)}</Fragment>
+        <Fragment key={index}>{segment.kind === 'quote' ? <SentQuotePill text={segment.text} messageId={messageId} source={sourceOf?.(placeOf(index))} /> : render(segment.text)}</Fragment>
       ))}
     </>
   )

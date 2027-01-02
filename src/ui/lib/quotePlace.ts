@@ -1,8 +1,9 @@
 // Where selected words sit in the message they are in, kept with the quote made of them, so the agent is told which of
 // several places with the same words was meant: the desktop's `quoteSourceOf` (quote-source.ts). A place is only taken
-// when the words there are the quote's.
+// when the words there are the quote's. And back: where a quote's words are in a message on screen, to light them.
 import { contextAfter, contextBefore, type QuotePlace } from '../../connection/quoteSources'
 import { BLOCK, SKIP } from './preselect'
+import { looseWords } from './quoteMatch'
 
 /** A message's words: one text part of it (`data-words` says which), or a bot's reply. */
 const WORDS = '[data-words], .bot-msg__text'
@@ -62,4 +63,78 @@ export function quotePlaceOf(range: Range, quote: string): QuotePlace | undefine
   const whole = solid(shown)
   if (start < 0 || (whole !== solid(quote) && (rest.trim() || !solid(quote).startsWith(whole)))) return undefined
   return { part: Number(words.dataset.words ?? '0'), start, end, before: contextBefore(wordsOf(before)), after: contextAfter(rest), ...(whole === solid(quote) ? {} : { goesOn: true }) }
+}
+
+/** Left out when a quote is looked for: white space (the nodes have none between blocks) and the marks of Markdown. */
+const UNREAD = /[\s`*_~#>|]/g
+const readable = (text: string) => text.replace(UNREAD, '').toLowerCase()
+
+/** The words of every part of the message in `row` as one text, with the node and place of each of its letters. */
+function lettersOf(row: Element) {
+  const nodes: Array<{ node: Text; from: number }> = []
+  const at: number[] = []
+  const parts = new Map<number, number>()
+  let text = ''
+  let length = 0
+  for (const words of row.querySelectorAll<HTMLElement>(WORDS)) {
+    if (words.closest('[inert]')) continue
+    const part = Number(words.dataset.words ?? '0')
+    if (!parts.has(part)) parts.set(part, length)
+    for (const node of textNodes(words)) {
+      nodes.push({ node, from: length })
+      for (let index = 0; index < node.length; index += 1) {
+        const letter = readable(node.data[index]!)
+        if (letter.length !== 1) continue
+        text += letter
+        at.push(length + index)
+      }
+      length += node.length
+    }
+    // No quote goes from one part into the next.
+    text += '\n'
+    at.push(length)
+  }
+  const rangeOf = (from: number, count: number): Range => {
+    const range = row.ownerDocument.createRange()
+    const first = at[from]!
+    const last = at[from + count - 1]!
+    for (const { node, from: start } of nodes) {
+      if (start <= first && first < start + node.length) range.setStart(node, first - start)
+      if (start <= last && last < start + node.length) range.setEnd(node, last - start + 1)
+    }
+    return range
+  }
+  return { text, at, parts, rangeOf }
+}
+
+/**
+ * Where the words of `quote` are in the message drawn in `row`, for lighting them: nearest to the `place` they were
+ * selected at when that is known, else where they come first; else each of its lines that is there, in order (text
+ * selected on into another message). Empty when none is.
+ */
+export function quotedRanges(row: Element, quote: string, place?: Pick<QuotePlace, 'part' | 'start'>): Range[] {
+  const { text, at, parts, rangeOf } = lettersOf(row)
+  const wanted = quote.trim().replace(/…$/, '')
+  const near = place && (parts.get(place.part) ?? 0) + place.start
+  // As the page showed the words, then as they are written.
+  for (const words of new Set([readable(wanted), readable(looseWords(wanted))])) {
+    if (!words) continue
+    let best = -1
+    for (let found = text.indexOf(words); found >= 0; found = text.indexOf(words, found + 1)) {
+      if (best >= 0 && Math.abs(at[found]! - near!) >= Math.abs(at[best]! - near!)) break
+      best = found
+      if (near === undefined) break
+    }
+    if (best >= 0) return [rangeOf(best, words.length)]
+  }
+  const ranges: Range[] = []
+  let from = 0
+  for (const line of wanted.split('\n')) {
+    const words = readable(looseWords(line))
+    const found = words ? text.indexOf(words, from) : -1
+    if (found < 0) continue
+    ranges.push(rangeOf(found, words.length))
+    from = found + words.length
+  }
+  return ranges
 }

@@ -5,6 +5,7 @@ import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { expandQuotes, leadingReply, loadDraftQuotes, quoteSourcesOf, quotesOfMessage, registerQuote, resetQuoteRegistry, saveDraftQuotes, splitSentQuotes } from '../../src/ui/lib/composerQuotes'
 import { placeReplyButton } from '../../src/ui/components/SelectionReplyButton'
 import { ShowQuotedContext, WithSentQuotes } from '../../src/ui/components/SentQuotes'
+import { quotedRanges } from '../../src/ui/lib/quotePlace'
 import { currentToasts } from '../../src/ui/toast/toastStore'
 
 function memoryStorage(): Storage {
@@ -111,6 +112,34 @@ describe('the Reply button beside a selection', () => {
     expect(placeReplyButton([rect(100)], { top: 0, bottom: 0, left: 0, right: 0 }, 400)).toBeUndefined()
     // Scrolled out of the conversation: nothing.
     expect(placeReplyButton([rect(10, 20, 100, 20)], view, 400)).toBeUndefined()
+  })
+})
+
+describe('the words of a quote in the message they came from', () => {
+  const row = (html: string) => {
+    const element = document.createElement('article')
+    element.innerHTML = html
+    return element
+  }
+  const found = (element: Element, quote: string, place?: { part: number; start: number }) => quotedRanges(element, quote, place).map((range) => range.toString())
+
+  it('finds them where they were selected, also among the same words elsewhere, and across paragraphs and marks', () => {
+    const twice = row('<div class="bot-msg__text"><p>Retry the <b>build</b>, then</p><p>retry the <code>build</code> again.</p></div>')
+    const [first] = quotedRanges(twice, 'retry the build')
+    expect(first!.startContainer.parentElement!.closest('p')).toBe(twice.querySelector('p'))
+    const [second] = quotedRanges(twice, 'retry the build', { part: 0, start: 20 })
+    expect(second!.startContainer.parentElement!.closest('p')).toBe(twice.querySelectorAll('p')[1])
+    expect(second!.toString()).toBe('retry the build')
+    // Selected over two paragraphs, and as an older phone sent it, with its marks.
+    expect(found(twice, 'build, then\nretry')).toEqual(['build, thenretry'])
+    expect(found(twice, 'the `build` again')).toEqual(['the build again'])
+  })
+
+  it('finds the lines that are there of words selected on into another message, and none of words that are gone', () => {
+    const element = row('<button>Copy the last line</button><div class="bot-msg__text"><p>The last line</p></div>')
+    expect(found(element, 'last line\nAnd the next message')).toEqual(['last line'])
+    expect(found(element, 'another line')).toEqual([])
+    expect(found(element, 'copy')).toEqual([])
   })
 })
 
@@ -259,7 +288,7 @@ describe('replying to selected text in a bot chat', () => {
     const sources = [say(0, 'm7'), say(1, 'm9')]
     render(
       <ShowQuotedContext.Provider value={(quote) => shown.push(quote.id ?? 'by its words')}>
-        <WithSentQuotes text={'> retry the build\n\nthis one, or\n\n> retry the build\n\nor\n\n> retry the build'} messageId="m12" sourceOf={(quote) => sources[quote]?.messageId} render={(part) => part} />
+        <WithSentQuotes text={'> retry the build\n\nthis one, or\n\n> retry the build\n\nor\n\n> retry the build'} messageId="m12" sourceOf={(quote) => sources[quote]} render={(part) => part} />
       </ShowQuotedContext.Provider>,
     )
     for (const pill of screen.getAllByRole('button', { name: /^Replying to: retry the build/ })) fireEvent.click(pill)
@@ -297,6 +326,26 @@ describe('replies in a bot chat', () => {
     fireEvent.click(within(row).getByRole('button', { name: /Replying to.*two ways/ }))
     await waitFor(() => expect(source).toHaveAttribute('data-quote-shown'))
     expect(other).not.toHaveAttribute('data-quote-shown')
+  })
+
+  it('lights only the quoted words, in the very message they were selected in, with the fold around them open', async () => {
+    const highlights = new Map<string, Range[]>()
+    vi.stubGlobal('CSS', { escape: (value: string) => value, highlights })
+    vi.stubGlobal('Highlight', function Highlight(...ranges: Range[]) { return ranges })
+    const revealed = vi.fn()
+    document.addEventListener('mousse-fold-reveal', revealed)
+    const log = await open()
+    fireEvent.click(within(log).getByRole('button', { name: /^Replying to: the bank sent a statement/ }))
+    await waitFor(() => expect(highlights.get('mousse-quote')).toBeDefined(), { timeout: 4000 })
+    const [words] = highlights.get('mousse-quote')!
+    const message = log.querySelector('[data-message-id="r-day-13"]')!
+    expect(words!.toString()).toBe('the bank sent a statement')
+    expect(message.contains(words!.startContainer)).toBe(true)
+    expect(message).not.toHaveAttribute('data-quote-shown')
+    expect(message.querySelector('.m-fold')!.contains(revealed.mock.calls[0]![0].target as Node)).toBe(true)
+    document.removeEventListener('mousse-fold-reveal', revealed)
+    // They go out by themselves.
+    await waitFor(() => expect([...highlights.keys()].filter((name) => name.startsWith('mousse-quote'))).toEqual([]), { timeout: 4000 })
   })
 
   it('shows a reply sent as a Markdown quote as one line over its words, and a tap reads back to the message it quotes', async () => {
