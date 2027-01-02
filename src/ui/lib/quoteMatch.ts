@@ -1,5 +1,6 @@
 // Finding the message a reply's quote came from by its words, for a quote that carries no message id (sent by another
 // app, or by this phone before it kept the id): the desktop's `findQuotedMessage` (quote-jump.ts), over plain text.
+import type { QuotePlace } from '../../connection/quoteSources'
 import { splitSentMessage } from './composerQuotes'
 
 /** What a reply chip or quote pill asks to be shown: its words, and where they came from when that is known. */
@@ -10,6 +11,8 @@ export interface QuoteRef {
   id?: string
   /** The message that quotes them: the one they came from is before it. */
   from?: string
+  /** Where in it the words were selected, when the message that quotes them says so; `whole` for a reply to all of it. */
+  place?: QuotePlace | 'whole'
 }
 
 /**
@@ -30,6 +33,16 @@ export function looseWords(text: string): string {
 /** A person's own words in a message: without the quotes it replied with, so a reply is not taken for its source. */
 export function ownWords(text: string): string {
   return splitSentMessage(text).filter((segment) => segment.kind === 'text').map((segment) => segment.text).join('\n\n')
+}
+
+/**
+ * Whether `quote` is all of a message's words (`own`), or its opening, cut: the message is meant, no words in it. One
+ * that ends in a "…" the message has there itself was selected, not cut.
+ */
+export function quotesWhole(quote: string, own: string): boolean {
+  const words = looseWords(quote)
+  const all = looseWords(own)
+  return words.endsWith('…') && !all.includes(words) ? all.startsWith(words.slice(0, -1).trimEnd()) : all === words
 }
 
 /**

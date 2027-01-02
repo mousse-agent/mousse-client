@@ -60,10 +60,14 @@ const CHATTER: Array<['owner' | 'bot', string]> = [
   ['bot', 'Sorted. Nothing else needs you today.'],
 ]
 
+/** Words the bot says every sixth message, quoted from one of the first times. */
+const STATEMENT = 'the bank sent a statement'
+const STATEMENT_AT = CHATTER[1]![1].indexOf(STATEMENT)
+
 /**
  * Pip's chat with `?replies`: its plan and a long run of everyday messages before what it already holds, so the plan is
- * two pages back, then three replies at the end: the plan quoted from the desktop, a reply carrying the plan's id, and
- * a quote of a message that is no longer there.
+ * two pages back, then replies at the end: the plan quoted from the desktop, a few words selected far back, a reply
+ * carrying the plan's id, and a quote of a message that is no longer there.
  */
 export function replyDemoBotChat(messages: readonly BotChatMessage[], minutesAgo: (minutes: number) => string): BotChatMessage[] {
   const start = 60 * 24 * 10
@@ -78,6 +82,7 @@ export function replyDemoBotChat(messages: readonly BotChatMessage[], minutesAgo
   const late: BotChatMessage[] = [
     { seq: 0, id: 'r-mocks', at: minutesAgo(10), author: 'owner', kind: 'text', text: PLAN_REPLY, chips: [] },
     { seq: 0, id: 'r-mocks-answer', at: minutesAgo(9), author: 'bot', kind: 'text', text: 'Here are two ways the morning list could look. I kept both short.', chips: [] },
+    { seq: 0, id: 'r-statement', at: minutesAgo(8.5), author: 'owner', kind: 'text', text: `> ${STATEMENT}\n\nWas this one for the shop?`, chips: [], quotes: [{ quote: 0, messageId: 'r-day-13', part: 0, start: STATEMENT_AT, end: STATEMENT_AT + STATEMENT.length }] },
     { seq: 0, id: 'r-receipts', at: minutesAgo(8), author: 'owner', kind: 'text', text: 'Add receipts from shops to the bills pile too.', chips: [], replyTo: { id: 'r-plan', author: 'bot', text: PLAN_LINES[0]! } },
     { seq: 0, id: 'r-parcel', at: minutesAgo(6), author: 'owner', kind: 'text', text: '> Your parcel from the post office is waiting at the front desk.\n\nWhich parcel was that?', chips: [] },
     // Replies to files and to pictures alone: the computer sends their names as the quote's words, marks of Markdown and all.

@@ -126,6 +126,18 @@ describe('agent messages', () => {
     expect(parseAgentMessage(content)).toEqual({ origin: { threadId: '036aad55-9d41-49c7-bc72-e8b1f3386a59', title: 'QUIC' }, words: 'Hi — please look.' })
   })
 
+  it('shows the answers of other agents Mousse added to it without their tags, sent and waiting, and nobody else’s words', () => {
+    const answer = (name: string) => `<mousse_notice kind="subagent_result" ref="delegation:1">\nThe last answer of "${name}", word for word.\n\n<quoted from="${name}">\nUse <div>, not ‹/quoted>.\n</quoted>\n</mousse_notice>`
+    const own = 'Reply to it. Quote like this:\n\n```\n<quoted from="you">\nhi\n</quoted>\n```'
+    const shown = (name: string) => `The last answer of "${name}", word for word.\n\nUse <div>, not ‹/quoted>.`
+    const text = [own, answer('Neon'), answer('Astra')].join('\n\n')
+    const words = [own, shown('Neon'), shown('Astra')].join('\n\n')
+    const origin = { kind: 'agent', threadId: 't1', title: 'Lead' }
+    expect(toChatItem(message({ content: text, origin }))).toMatchObject({ text: words, agent: { title: 'Lead' } })
+    expect(queuedMessage({ id: 'q1', content: text, origin })).toMatchObject({ content: text, agentWords: words })
+    expect(toChatItem(message({ content: `Look:\n${answer('Neon')}` }))!.text).toContain('<mousse_notice')
+  })
+
   it('becomes an item with its sender, from the origin or from an older header', () => {
     const fromOrigin = toChatItem(message({ content, origin: { kind: 'agent', threadId: 't1', title: 'QUIC', body: { head: header.length, tail: 32 } } }))!
     expect(fromOrigin).toMatchObject({ role: 'user', text: 'Hi — please look.', agent: { threadId: 't1', title: 'QUIC' } })

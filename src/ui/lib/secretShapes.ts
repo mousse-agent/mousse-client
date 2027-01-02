@@ -129,3 +129,43 @@ export function pastedSecretReplacement(text: string, name: string): string {
   const value=pastedSecretValue(text)
   return value!==text && awsSecret(text)?.[0]===value ? text.replace(value,`the secret ${name}`) : `the secret ${name}`
 }
+
+// For Remove it, which only the phone has. Of all shapes only an AWS pair and a key block can have words in between.
+
+/** Whether a line in a key block is somebody's: most of its words read as words, not as pieces of a key. */
+function isProse(line: string): boolean {
+  const words = line.split(/\s+/).filter(Boolean)
+  return words.filter((word) => /^[("'“‘]*[A-Za-z]?[a-z]+(?:['’-][a-z]+)*[)"'”’.,:;!?…]*$/.test(word) || /[^ -~]/.test(word)).length * 2 > words.length
+}
+
+/**
+ * The words inside a key block's `span`. A block that is whole has none, however its lines look. One that lost its end
+ * runs on to the end of the next block: its headers and the lines of one piece under its start are the key's, and of
+ * the rest those that read as words are somebody's.
+ */
+function wordsInPem(span: string): string {
+  const starts = [...span.matchAll(/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g)]
+  let key = false
+  return span.slice(0, starts.at(-1)?.index).split('\n').filter((line) => {
+    if (line.includes('-----BEGIN')) key = true
+    else if (!key || !/^(?:[A-Za-z0-9+/=]*|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID): .*)$/.test(line.trim())) {
+      key = false
+      return isProse(line)
+    }
+    return false
+  }).join('\n')
+}
+
+/** `text` without the key found at `shape`, wherever it stands: only the key's own parts go, and the words between them stay. */
+export function withoutPastedSecret(text: string, shape: SecretShape): string {
+  const span = text.slice(shape.start, shape.end)
+  if (shape.name === 'PRIVATE_KEY') return text.split(span).join(wordsInPem(span))
+  const id = awsId.exec(span)
+  const secret = id && awsSecret(span)
+  if (!id || !secret) return text.split(span).join('')
+  // Each value with its name as one, then on its own.
+  const named = [...text.matchAll(/\b(?:aws_access_key_id|AccessKeyId)["']?\s*[=:]\s*["']?([A-Z0-9]{20})/gi)].find((match) => match[1] === id[0])
+  const parts = [span.slice(secret.labelStart ?? secret.index, secret.index + secret[0].length), secret[0], ...(named ? [named[0]] : []), id[0]]
+  const left = parts.reduce((rest, part) => rest.split(part).join(''), text)
+  return left.trim() ? left : ''
+}

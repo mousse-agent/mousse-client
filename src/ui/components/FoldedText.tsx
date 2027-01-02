@@ -4,7 +4,8 @@
 // it); only its height is cut. A short line at its end, such as the question under a pasted log, still shows under the
 // fold. A message is folded only when it runs well past the preview, measured in its own lines, so large text folds
 // at the same number of lines and a short message is never cut.
-import { useCallback, useId, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronUp } from './icons'
 
 /** How a kind of message folds: the preview's height in lines, and how much taller than it a message must be to fold. */
@@ -21,6 +22,8 @@ export const REPLY_FOLD: FoldShape = { lines: 14, over: 2.5 }
 
 /** The event a fold sends up from its Show more: a view that follows the end lets go, so the message is read from where it was. */
 export const FOLD_OPEN_EVENT = 'mousse-fold-open'
+/** The event words in a message send up when they must show (a quote of them was tapped): the fold around them opens. */
+export const FOLD_REVEAL_EVENT = 'mousse-fold-reveal'
 
 /**
  * A picture in Markdown or HTML. A last part with one is not shown again under the fold: a long reply draws its last
@@ -99,6 +102,7 @@ export interface FoldedTextProps {
 
 export function FoldedText({ text, shape, children, renderTail, reveal, newest, toggleClassName = '' }: FoldedTextProps) {
   const id = useId()
+  const outer = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
   // The newest reply is left open: folding it once a newer one comes would pull it away under the reader.
@@ -146,6 +150,14 @@ export function FoldedText({ text, shape, children, renderTail, reveal, newest, 
     }
   }, [open])
 
+  useEffect(() => {
+    const element = outer.current
+    // Open by the time the event returns, so what sent it can go to the words.
+    const show = () => flushSync(() => setOpen(true))
+    element?.addEventListener(FOLD_REVEAL_EVENT, show)
+    return () => element?.removeEventListener(FOLD_REVEAL_EVENT, show)
+  }, [])
+
   // Tab can reach a link or button under the fold, which the clip hides: the fold opens so the focus is never out of
   // sight. A tap on a link in the preview, which shows, leaves it folded.
   const onFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
@@ -165,6 +177,7 @@ export function FoldedText({ text, shape, children, renderTail, reveal, newest, 
   return (
     <>
       <div
+        ref={outer}
         id={id}
         className={`m-fold${folded ? ' m-fold--folded' : ''}`}
         style={folded ? { maxHeight: preview } : undefined}

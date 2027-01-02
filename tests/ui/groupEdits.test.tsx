@@ -55,6 +55,16 @@ it('offers to change what one wrote, and to remove that and what one may as an o
   expect([offers('mine'), offers('id1'), offers('bot')]).toEqual([['Edit', 'Delete for everyone'], [], theirs ? ['Delete for everyone'] : []])
 })
 
+it('warns of a key written into a message too', async () => {
+  const chat = await chatWith('First')
+  pick(row('First'), 'Edit')
+  type(editor()!, `First sk-${'A'.repeat(48)}`)
+  expect(within(screen.getByTestId('key-hint')).getAllByRole('button').map(button => button.textContent)).toEqual(['Remove it', 'Save as is'])
+  fireEvent.click(screen.getByRole('button', { name: 'Remove it' }))
+  expect(editor()!.value).toBe('First ')
+  expect(edits(chat)).toEqual([])
+})
+
 it('puts the words of a message in the box, shows the new ones at once, and gives the box back', async () => {
   const chat = await chatWith('First')
   type(box(), 'A new message')

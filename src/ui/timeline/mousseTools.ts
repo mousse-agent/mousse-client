@@ -91,6 +91,9 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   memory_read: ['read', 'memory'],
   memory_list: ['list', 'memories'],
   memory_forget: ['forget', 'a memory'],
+  group_memory_read: ['read', 'memory for a Group'],
+  group_memory_save: ['save', 'a Group note'],
+  group_memory_forget: ['forget', 'a Group note'],
   item_save: ['update', 'the open items'],
   item_list: ['check', 'the open items'],
   // A bot's hosted file tools
@@ -127,6 +130,7 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   // A thread's monitors and background commands
   monitor_start: ['start', 'a monitor in Mousse'],
   background_run: ['start', 'a background command in Mousse'],
+  background_extend: ['give', 'more time to background work in Mousse'],
   background_stop: ['stop', 'background work in Mousse'],
   keep_working: ['keep', 'the thread working in Mousse'],
   // Subagents and tasks
@@ -160,6 +164,9 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   automation_ask: ['ask', 'you a question'],
   secret_request: ['ask', 'you for a secret'],
   secret_run: ['run', 'a command with a secret'],
+  secret_list: ['list', 'saved secrets'],
+  secret_read: ['read', 'a saved secret'],
+  command_run: ['run', 'a command'],
   // A bot's settings
   consult: ['ask', 'a context thread'],
   use_model: ['change', 'the model'],
@@ -184,9 +191,42 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   browser_open: ['open', 'a page in the browser'],
   theme_read: ['read', 'themes in Mousse'],
   theme_set: ['change', 'the theme in Mousse'],
+  voice_settings_read: ['read', 'voice settings'],
+  voice_settings_set: ['change', 'voice settings'],
+  voice_chat_end: ['end', 'voice chat'],
+  settings_read: ['read', "Mousse's settings"],
+  settings_set: ['change', "Mousse's settings"],
   goal_update: ['check', 'the goal in Mousse'],
   git_status: ['check', 'Git status'],
   git_diff: ['read', 'the Git diff'],
+}
+
+/** Old names of tools, which older threads still have (mousse/src/shared/toolAliases.ts): they read as the tool does now. */
+const OLD_NAMES: Record<string, string> = {
+  list_tasks: 'task_list',
+  create_task: 'task_create',
+  update_task: 'task_update',
+  goal_status: 'goal_update',
+  list_skills: 'skill_list',
+  load_skill: 'skill_load',
+  list_models: 'model_list',
+  work_models: 'model_list',
+  list_computers: 'computer_list',
+  ask_user: 'question_ask',
+  ask_owner: 'question_ask',
+  withdraw_question: 'question_withdraw',
+  escalate: 'permission_ask',
+  answer_subagent: 'request_answer',
+  approval_respond: 'request_answer',
+  question_answer: 'request_answer',
+  queue_edit: 'queue_update',
+  queue_remove: 'queue_update',
+  queue_reorder: 'queue_update',
+  queue_promote_to_steer: 'queue_update',
+  thread_interrupt: 'thread_stop',
+  thread_merge_back: 'thread_return',
+  thread_hide: 'thread_update',
+  thread_steer: 'thread_send',
 }
 
 /** Families of tools that share one sentence (`browser_*`, `profiler_*`). */
@@ -220,8 +260,10 @@ function callsSubagent(tool: string, args: Record<string, unknown>): boolean {
 export function mousseToolLabels(tool: string, input?: unknown): MousseToolLabels {
   const family = FAMILIES.find(([prefix]) => tool.startsWith(prefix))
   const args = record(input)
-  const subagent = args && !isCutInput(args) && SUBAGENT_TOOLS[tool] && callsSubagent(tool, args) ? SUBAGENT_TOOLS[tool] : undefined
-  const own = subagent ?? TOOLS[tool] ?? (family ? ([family[1], family[2]] as const) : undefined)
+  const now = OLD_NAMES[tool] ?? tool
+  const subagent = args && !isCutInput(args) && SUBAGENT_TOOLS[now] && callsSubagent(now, args) ? SUBAGENT_TOOLS[now] : undefined
+  const gives = now === 'secret_read' && args && named(args.shareWithThreadId) ? (['give', 'a thread a saved secret'] as const) : undefined
+  const own = subagent ?? gives ?? TOOLS[now] ?? (family ? ([family[1], family[2]] as const) : undefined)
   if (!own) {
     const name = tool.replace(/_/g, ' ').trim()
     return { running: `Running ${name} in Mousse`, done: `Ran ${name} in Mousse`, failed: `Couldn't run ${name} in Mousse` }

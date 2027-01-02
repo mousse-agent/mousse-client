@@ -817,6 +817,42 @@ describe('what the lists leave out, and lists taken away', () => {
   })
 })
 
+describe('what saved lists say of the threads they left out', () => {
+  const entries = new Map<string, string>()
+  const cache = storageListsCache({
+    get length() { return entries.size },
+    key: (index: number) => [...entries.keys()][index] ?? null,
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => void entries.set(key, value),
+    removeItem: (key: string) => void entries.delete(key),
+    clear: () => entries.clear(),
+  } satisfies Storage)
+  const saved = (lists: ComputerLists) => {
+    cache.write('acct', 'node', lists)
+    return cache.read('acct', 'node')!
+  }
+
+  it('is that they were cut, or nothing when they are whole', () => {
+    const whole = parseLists(desktopLists(), 5)!
+    expect(whole).not.toHaveProperty('cut')
+    expect(saved(whole)).not.toHaveProperty('cut')
+    const many = { ...whole, threads: Array.from({ length: 401 }, (_, index) => ({ ...whole.threads[0]!, id: `t${index}` })) }
+    expect(saved(many).cut).toBe(true)
+    // Saved again before the computer answered, they are still cut.
+    expect(saved(saved(many)).cut).toBe(true)
+    // Cut by their size too.
+    expect(JSON.parse(encodeBoundedLists(whole, { threads: 400, chats: 100, projects: 300, bots: 64, bytes: 300 }))).toMatchObject({ cut: true })
+  })
+
+  it('is that they may have been, for lists an older version saved', () => {
+    saved(parseLists(desktopLists(), 5)!)
+    const [[key, text]] = [...entries] as [[string, string]]
+    const { cut: _cut, ...older } = JSON.parse(text) as Record<string, unknown>
+    entries.set(key, JSON.stringify(older))
+    expect(cache.read('acct', 'node')).toMatchObject({ cut: true, threads: [{ id: 't1' }, { id: 'ct' }] })
+  })
+})
+
 describe('throttled list saves', () => {
   it('write a waiting save when the app is hidden or its page is left', async () => {
     vi.useFakeTimers()

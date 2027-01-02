@@ -182,6 +182,14 @@ export function agentMessageWords(content: string, origin: unknown): string {
   return head <= end ? content.slice(head, end) : content
 }
 
+/** Another agent's answer as Mousse adds it to an agent's message: one line of Mousse's, then the answer quoted whole. */
+const ADDED_ANSWER = /^<mousse_notice kind="subagent_result"[^>\n]*>\n([^\n]*)\n\n<quoted from="[^"\n]*">\n([\s\S]*?)\n<\/quoted>\n<\/mousse_notice>$/gm
+
+/** An agent's message as a person reads it (mousse/src/shared/mousseContext.ts): the answers added to it keep every word and lose their tags. */
+export function withoutAnswerTags(text: string): string {
+  return text.replace(ADDED_ANSWER, '$1\n\n$2')
+}
+
 /** Mousse's guidance before a review's question: no quote follows the phrase, so it is never part of the parent's title. */
 const REVIEW_GUIDANCE = /^You are a subagent(?: of ".*")?, started by the user with a copy of that thread's conversation\.[^"\n]*\n\n$/
 
@@ -203,7 +211,7 @@ export function sentByAgent(content: string, origin: unknown): { origin?: ChatAg
   if (!isObject(origin)) return parseAgentMessage(content)
   if (isPersonsReviewQuestion(content, origin)) return { words: agentMessageWords(content, origin) }
   const agent = agentOriginOf(origin)
-  return agent && { origin: agent, words: agentMessageWords(content, origin) }
+  return agent && { origin: agent, words: withoutAnswerTags(agentMessageWords(content, origin)) }
 }
 
 /**

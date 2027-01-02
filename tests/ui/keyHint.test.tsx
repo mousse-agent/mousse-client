@@ -3,7 +3,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia, renderApp } from './helpers'
-import { Composer } from '../../src/ui/components/Composer'
+import { Composer, type SendResult } from '../../src/ui/components/Composer'
 import { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { threadKeyChat } from '../../src/ui/lib/keyHint'
@@ -25,7 +25,7 @@ function type(text: string, label = 'Message') {
   fireEvent.change(screen.getByLabelText(label), { target: { value: text } })
 }
 
-function renderComposer(chat: string, onSend = vi.fn(async () => true as const)) {
+function renderComposer(chat: string, onSend = vi.fn<() => Promise<SendResult>>(async () => true)) {
   const view = render(<Composer active={false} onSend={onSend} onStop={() => undefined} keyHint={{ chat }} draftKey={`test:${chat}`} />)
   return { onSend, ...view }
 }
@@ -149,6 +149,49 @@ describe('key hint', () => {
     expect(screen.queryByTestId('key-hint')).toBeNull()
     expect(screen.getByLabelText('Message')).toHaveValue('')
     expect(other.onSend).toHaveBeenCalledWith(KEY, expect.anything())
+  })
+
+  it('warns again while the message did not go: nothing was sent as is yet', async () => {
+    const onSend = vi.fn<() => Promise<SendResult>>(async () => false)
+    renderComposer('node-a:thread:t1', onSend)
+    for (const button of ['Send as is', 'Send']) {
+      type(KEY)
+      fireEvent.click(screen.getByRole('button', { name: button }))
+      expect(screen.getByLabelText('Message')).toHaveValue('')
+      await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(KEY))
+      expect(screen.getByTestId('key-hint')).toBeInTheDocument()
+    }
+    expect(onSend).toHaveBeenCalledTimes(2)
+    onSend.mockResolvedValue(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Send as is' }))
+    type(KEY)
+    await waitFor(() => expect(screen.queryByTestId('key-hint')).toBeNull())
+  })
+
+  it('waits for the answer of a message with a file too', async () => {
+    let answer!: (result: SendResult) => void
+    const onSend = vi.fn(() => new Promise<SendResult>((resolve) => { answer = resolve }))
+    render(<Composer active={false} onSend={onSend} onStop={() => undefined} keyHint={{ chat: 'node-a:thread:t1' }} draftKey="test:files" threadFiles={{ support: { videos: true, maxFileBytes: 1e6, maxFiles: 5 } as never }} />)
+    const attach = async () => act(async () => { fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' })] } }) })
+    const sendIt = () => fireEvent.click(screen.getByRole('button', { name: 'Send as is' }))
+    await attach()
+    type(KEY)
+    sendIt()
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce())
+    await act(async () => answer(false))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(KEY))
+    expect(screen.getByTestId('key-hint')).toBeInTheDocument()
+    sendIt()
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2))
+    await act(async () => answer(true))
+    type(KEY)
+    await waitFor(() => expect(screen.queryByTestId('key-hint')).toBeNull())
+  })
+
+  it('has nothing to send as is while nothing can go', () => {
+    const onSend = vi.fn(async () => true as const)
+    render(<Composer active={false} disabled onSend={onSend} onStop={() => undefined} keyHint={{ chat: 'node-a:thread:t1' }} initialText={KEY} />)
+    expect(screen.getByRole('button', { name: 'Send as is' })).toBeDisabled()
   })
 
   it('saves a key in a thread with one call and one key, and puts "the secret NAME" in its place', async () => {

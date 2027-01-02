@@ -110,6 +110,7 @@ const newestFirst = <T extends { updatedAt?: number }>(a: T, b: T) => (b.updated
  * updated, within the count limits. Projects of the kept threads go first. While the text is over
  * the size limit, the collection taking the most room is halved; pinned threads are trimmed
  * only once nothing else is left, and at worst the lists are saved empty. Threads no list shows are not saved.
+ * `cut` says whether threads were left out, so a project without any is not taken for an empty one.
  */
 export function encodeBoundedLists(
   { unlisted: _unlisted, ...lists }: ComputerLists,
@@ -131,7 +132,7 @@ export function encodeBoundedLists(
       bots: lists.bots.slice(0, caps.bots),
     }
     const status = Object.fromEntries(Object.entries(lists.status).filter(([id]) => ids.has(id)))
-    const text = JSON.stringify({ ...lists, ...parts, status })
+    const text = JSON.stringify({ ...lists, ...parts, status, cut: !!lists.cut || saved.length < threads.length })
     // Counted in UTF-16 units, which is how localStorage measures its quota.
     if (text.length <= limits.bytes) return text
     // The room each collection takes beyond its protected rows (pinned threads).
@@ -145,7 +146,7 @@ export function encodeBoundedLists(
     if (largest === 'threads') caps.threads = Math.max(kept, Math.floor(saved.length / 2))
     else if (largest) caps[largest] = Math.floor(parts[largest].length / 2)
     else if (caps.threads > 0) caps.threads = Math.floor(Math.min(caps.threads, saved.length) / 2)
-    else return JSON.stringify({ ...lists, threads: [], chats: [], projects: [], bots: [], status: {} })
+    else return JSON.stringify({ ...lists, threads: [], chats: [], projects: [], bots: [], status: {}, cut: true })
   }
 }
 
@@ -193,7 +194,10 @@ export function storageListsCache(storage: Storage | undefined = safeLocalStorag
         if (!text) return undefined
         const value: unknown = JSON.parse(text)
         // Saved bots are read again like fresh ones, so one saved by an older build in another shape can't reach the UI.
-        return validLists(value) ? { ...value, bots: parseBots(value.bots) } : undefined
+        if (!validLists(value)) return undefined
+        // Lists saved before `cut` was do not say, so they may be.
+        const { cut, ...lists } = value as Omit<ComputerLists, 'cut'> & { cut?: unknown }
+        return { ...lists, bots: parseBots(lists.bots), ...(cut === false ? {} : { cut: true as const }) }
       } catch {
         return undefined
       }

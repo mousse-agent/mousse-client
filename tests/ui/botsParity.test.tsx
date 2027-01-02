@@ -186,6 +186,7 @@ describe('connection bot protocol parsing and RPC wiring', () => {
         digest: 'd1',
         title: 'Send email',
         serverName: 'Gmail',
+        askedIn: 'Bakery · #orders',
         args: { to: 'sam@example.com' },
         hasHiddenValues: true,
         hiddenPaths: [['headers', 'auth']],
@@ -209,6 +210,7 @@ describe('connection bot protocol parsing and RPC wiring', () => {
     expect(msg?.reaction).toBe('👍')
     expect(msg?.chips[0]?.thread).toBe('th-1')
     expect(msg?.action?.previous?.status).toBe('failed')
+    expect(msg?.action?.askedIn).toBe('Bakery · #orders')
     expect(msg?.questions?.[0]?.choices[0]?.detail).toBe('Near park')
     expect(msg?.reminder?.expiresAt).toBe('2026-11-12T12:00:00.000Z')
     expect(msg?.cards).toHaveLength(2)
@@ -254,6 +256,7 @@ describe('connection bot protocol parsing and RPC wiring', () => {
     expect(refusal?.text).toContain('This changed since you saw it')
     expect(botActionRefusal({ code: 'bot_action_paused' }, { botName: 'Pip' })?.text).toContain('Resume Pip')
     expect(botActionRefusalText('bot_action_unreachable', { serverName: 'Gmail' })).toContain('Gmail')
+    expect(botActionRefusal({ code: 'conflict', reason: 'bot_action_group_changed' })?.text).toBe('The Group changed since this was asked there, so nothing was sent. Ask the bot here if you still want it.')
 
     await api.answerQuestion('b1', 'q1', { choice: 'Yes' }, 'req-1')
     expect(request).toHaveBeenCalledWith(
@@ -575,9 +578,18 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
     expect(screen.getByText(/already tried exactly this/i)).toBeInTheDocument()
     expect(screen.getByText(/Hidden values will be sent/i)).toBeInTheDocument()
 
+    expect(screen.queryByRole('note', { name: 'Where you asked' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(onAnswer).toHaveBeenCalledWith('send')
     expect(await screen.findByRole('status')).toHaveTextContent('This changed since you saw it.')
+  })
+
+  it('says which Group a held action was asked in, until the action is forgotten', () => {
+    const card = { actionId: 'a1', digest: 'd1', title: 'Send email', serverName: 'Gmail', askedIn: 'Bakery · #orders', args: {}, hasHiddenValues: false, hiddenPaths: [], status: 'open' as const }
+    const { rerender } = render(<BotActionCard botName="Pip" onAnswer={async () => null} card={card} />)
+    expect(screen.getByRole('note', { name: 'Where you asked' })).toHaveTextContent('You asked in Bakery · #orders. The answer comes here, not to the Group.')
+    rerender(<BotActionCard botName="Pip" onAnswer={async () => null} card={{ ...card, status: 'withdrawn', forgotten: true }} />)
+    expect(screen.queryByRole('note', { name: 'Where you asked' })).not.toBeInTheDocument()
   })
 
   it('disables Send on tooLarge actions with a computer-only note', () => {

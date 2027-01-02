@@ -4,6 +4,7 @@ import { Composer } from '../components/Composer'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { HeldMessageActions, MessageSelectionContext, useMessageSelection } from '../components/MessageSelection'
 import type { BotToken } from '../lib/composerText'
+import { groupKeyChat } from '../lib/keyHint'
 import { AddPeopleSheet } from './AddPeopleSheet'
 import { replyQuote } from './replyQuote'
 import { draftBody, draftPicks, dropDraft, takeDraft, useLockedDraft } from './privateDraftSync'
@@ -119,6 +120,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
   const [text, setTextState] = useState(() => written.get(slot)?.text ?? '')
   const [, repicked] = useState(0)
   const [box, setBox] = useState(0)
+  const keyHint = useMemo(() => ({ chat: groupKeyChat(slot, true), shared: true }), [slot])
   const setText = (next: string) => {
     written.set(slot, { text: next, picks: written.get(slot)?.picks ?? [] })
     setTextState(next)
@@ -231,7 +233,7 @@ export function PrivateScreen({ directory, features, group, channel, conversatio
                 void send({ state: 'sending', audience: audience!, ...(draftId ? { draftId } : {}), input: { clientMessageId: operationId(), text: typed, mentions, audienceVersion: audience!.version, botIds: [], memberIds: [] } })
                 return true
               }}
-              onStop={() => {}} oneRow />}
+              onStop={() => {}} keyHint={keyHint} oneRow />}
           </div>
         )}
       </div>

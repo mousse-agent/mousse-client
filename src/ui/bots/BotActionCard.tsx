@@ -225,6 +225,7 @@ export function BotActionCard({ card, botName, onAnswer }: {
         <span>{actionTitle(card)}</span>
         {!card.forgotten && card.serverName && <> · <span className="bot-action-server">{actionText(card.serverName)}</span></>}
       </p>
+      {card.askedIn && !card.forgotten && <p role="note" className="bot-action-meta" aria-label="Where you asked">You asked in {actionText(card.askedIn)}. The answer comes here, not to the Group.</p>}
       {identity && <><blockquote className="bot-action-identification" aria-label="Request identification">{identity}</blockquote><AlphabetWarning text={identity} /></>}
       {actionStatus(card) && (
         <p role="status" className="bot-action-outcome">

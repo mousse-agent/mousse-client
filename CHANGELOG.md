@@ -6,6 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- More of what an agent does reads in plain words, like "Listed saved secrets" or "Changed Mousse's settings".
+- When agents send each other their full answers, the message shows the words alone, without the tags around them.
+- Paste a key into a Group and the message box warns you that whoever reads it can use it. One tap takes it out.
+- When your bot asks before it sends something you asked for in a Group, the card says which Group and channel it was.
+- Tap the quote above a message in a bot's chat and the exact words it quotes light up, not the whole message.
+- A project without threads has a grey name and a 0 in its row. Tap it to start a thread there.
 - A pull request has a bell: the thread gets a line when something changes on it, or its agent wakes up and acts on it.
 - A thread's Pull request panel lists all open pull requests of the project. Tap one to read, review or merge it.
 - Projects with the most threads are on top, and the thread filter can show the threads in no project.

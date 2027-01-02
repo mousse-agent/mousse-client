@@ -1,6 +1,6 @@
 // The desktop's tests of its pasted-key rule (mousse tests/secrets/secretShapes.test.ts), kept as shared vectors.
 import { expect, it } from 'vitest'
-import { pastedSecretShape, unmistakableCredential, pastedSecretValue, pastedSecretReplacement } from '../../src/ui/lib/secretShapes'
+import { pastedSecretShape, unmistakableCredential, pastedSecretValue, pastedSecretReplacement, withoutPastedSecret } from '../../src/ui/lib/secretShapes'
 const a = 'A'.repeat(48)
 const aws = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
 const pem = '-----BEGIN PRIVATE KEY-----\nMIIabc==\n-----END PRIVATE KEY-----'
@@ -48,6 +48,36 @@ it.each([
   const start=performance.now()
   expect(pastedSecretShape(text)).toBeUndefined()
   expect(performance.now()-start).toBeLessThan(1000)
+})
+
+// Only the phone takes a key out of the words around it.
+const AWS_ID = 'AKIAIOSFODNN7EXAMPLE'
+const cut = '-----BEGIN PRIVATE KEY-----\nMIIabc=='
+it.each([
+  // The two halves of an AWS key, with somebody's words between them.
+  [`Use ${AWS_ID} for the nightly copy, its secret is ${aws} until Friday`, 'Use  for the nightly copy, its secret is  until Friday'],
+  [`${aws} goes with ${AWS_ID}. Mind sk-learn.`, ' goes with . Mind sk-learn.'],
+  [`${AWS_ID} then ${aws}, again ${aws}`, ' then , again '],
+  // The name of a value goes with it.
+  [`[nightly]\naws_access_key_id = ${AWS_ID}\nregion = eu-west-1\naws_secret_access_key = ${aws}\nThanks`, '[nightly]\n\nregion = eu-west-1\n\nThanks'],
+  [`aws_access_key_id=${AWS_ID}\naws_secret_access_key=${aws}`, ''],
+  // A key block that lost its end, words, and a whole one after them.
+  [`Old one:\n${cut}\nthis one is gone, use:\n\n${pem}\nThanks`, 'Old one:\nthis one is gone, use:\nThanks'],
+  [`Old one:\n${cut}\nthis one is gone, use:\nMIIE ABCD EFGH a9Q=\n${pem}`, 'Old one:\nthis one is gone, use:'],
+  [`${cut}\nNote: use the new one.\n${pem}`, 'Note: use the new one.'],
+  // Its last line may look like a word.
+  [`${cut}\nQzab\nNote: use the new one.\n${pem}`, 'Note: use the new one.'],
+  [`-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG\nComment: made for the nightly copy\n\nYWJjZA==\nsend this one:\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nYWJjZA==\n-----END PGP PRIVATE KEY BLOCK-----`, 'send this one:'],
+  [`${pem}\nThanks`, '\nThanks'],
+  // A whole block goes whole, also one in groups of letters that look like words.
+  ['-----BEGIN PRIVATE KEY-----\nMIIE ABCD EFGH a9Q=\n-----END PRIVATE KEY-----', ''],
+  ['-----BEGIN PRIVATE KEY-----\nabcd efgh ijkl mnop\n-----END PRIVATE KEY-----\nThanks', '\nThanks'],
+  ['-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\nMIIE vQIB ADAN Bgkq hkiG 9w0B\n> Zx9abc==\n-----END RSA PRIVATE KEY-----', ''],
+  // Every other shape is one piece.
+  [`use sk-${a} now, or sk-${a}`, 'use  now, or '],
+  ['ask https://me:password@example.com/now please', 'ask  please'],
+])('takes only the key out of %j', (text, left) => {
+  expect(withoutPastedSecret(text, pastedSecretShape(text)!)).toBe(left)
 })
 
 it('keeps the adjacent secret even when it precedes the AWS ID on the same line',()=>{
