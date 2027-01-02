@@ -222,13 +222,15 @@ it('goes to the end for a message sent while scrolled up', async () => {
 
 // Once the desktop's 240: a chat drops no message for a new one.
 const LONG = 240
+// Drawing that many takes about 3 s on a fast computer, and more than the usual 5 s on GitHub's.
+const LONG_MS = 30_000
 
 it('keeps the oldest message where it is while it is read, as a new one comes in a long chat', async () => {
   const c = await reading(10, LONG)
   await c.say(LONG + 1)
   expect(place(1)).toBe(-10)
   expect(shown()).toEqual(ids(1, LONG + 1))
-})
+}, LONG_MS)
 
 it('keeps a selected message that is out of sight as a new one comes in a long chat', async () => {
   const c = await reading(0, LONG)
@@ -240,7 +242,7 @@ it('keeps a selected message that is out of sight as a new one comes in a long c
   expect(rows()[0]!.className).toMatch(/selected/)
   await letGo()
   expect(place(11)).toBe(0)
-})
+}, LONG_MS)
 
 it.each([20, 3])('keeps the place of someone who scrolled up only %i px', async up => {
   const c = await reading(700 - up)
