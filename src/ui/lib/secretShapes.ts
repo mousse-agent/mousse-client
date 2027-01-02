@@ -129,3 +129,30 @@ export function pastedSecretReplacement(text: string, name: string): string {
   const value=pastedSecretValue(text)
   return value!==text && awsSecret(text)?.[0]===value ? text.replace(value,`the secret ${name}`) : `the secret ${name}`
 }
+
+// For Remove it, which only the phone has. Of all shapes only an AWS pair and a key block can have words in between.
+
+const isBase64 = (word: string) => /^[A-Za-z0-9+/=]+$/.test(word)
+const isPlainWord = (word: string) => /^(?:[A-Za-z]?[a-z]+|[A-Z]+|\d+)$/.test(word)
+
+/** Whether a line inside a key block is somebody's words: several, and most not letters as only a key has them. One word alone may be the key's last line. */
+function isProse(line: string): boolean {
+  const said = line.replace(/^[\s>|]+/, '')
+  const words = said.split(/\s+/).filter(Boolean)
+  if (words.length < 2 || said.includes('-----') || /^(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID): /.test(said)) return false
+  return words.filter((word) => isBase64(word) && !isPlainWord(word)).length * 2 < words.length
+}
+
+/** `text` without the key found at `shape`, wherever it stands: only the key's own parts go, and the words between them stay. */
+export function withoutPastedSecret(text: string, shape: SecretShape): string {
+  const span = text.slice(shape.start, shape.end)
+  if (shape.name === 'PRIVATE_KEY') return text.split(span).join(span.split('\n').filter(isProse).join('\n'))
+  const id = awsId.exec(span)
+  const secret = id && awsSecret(span)
+  if (!id || !secret) return text.split(span).join('')
+  // Each value with its name as one, then on its own.
+  const named = [...text.matchAll(/\b(?:aws_access_key_id|AccessKeyId)["']?\s*[=:]\s*["']?([A-Z0-9]{20})/gi)].find((match) => match[1] === id[0])
+  const parts = [span.slice(secret.labelStart ?? secret.index, secret.index + secret[0].length), secret[0], ...(named ? [named[0]] : []), id[0]]
+  const left = parts.reduce((rest, part) => rest.split(part).join(''), text)
+  return left.trim() ? left : ''
+}

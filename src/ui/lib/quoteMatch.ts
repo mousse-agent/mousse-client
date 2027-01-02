@@ -35,10 +35,14 @@ export function ownWords(text: string): string {
   return splitSentMessage(text).filter((segment) => segment.kind === 'text').map((segment) => segment.text).join('\n\n')
 }
 
-/** Whether `quote` is all of a message's words (`own`), or its opening, cut: the message is meant, no words in it. */
+/**
+ * Whether `quote` is all of a message's words (`own`), or its opening, cut: the message is meant, no words in it. One
+ * that ends in a "…" the message has there itself was selected, not cut.
+ */
 export function quotesWhole(quote: string, own: string): boolean {
-  const words = looseWords(quote.trim().replace(/…$/, ''))
-  return /…\s*$/.test(quote) ? looseWords(own).startsWith(words) : looseWords(own) === words
+  const words = looseWords(quote)
+  const all = looseWords(own)
+  return words.endsWith('…') && !all.includes(words) ? all.startsWith(words.slice(0, -1).trimEnd()) : all === words
 }
 
 /**

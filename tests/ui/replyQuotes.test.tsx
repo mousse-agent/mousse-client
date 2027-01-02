@@ -121,7 +121,7 @@ describe('the words of a quote in the message they came from', () => {
     element.innerHTML = html
     return element
   }
-  const found = (element: Element, quote: string, place?: { part: number; start: number }) => quotedRanges(element, quote, place).map((range) => range.toString())
+  const found = (element: Element, quote: string, place?: { part: number; start: number; end?: number }) => quotedRanges(element, quote, place).map((range) => range.toString())
 
   it('finds them where they were selected, also among the same words elsewhere, and across paragraphs and marks', () => {
     const twice = row('<div class="bot-msg__text"><p>Retry the <b>build</b>, then</p><p>retry the <code>build</code> again.</p></div>')
@@ -133,6 +133,32 @@ describe('the words of a quote in the message they came from', () => {
     // Selected over two paragraphs, and as an older phone sent it, with its marks.
     expect(found(twice, 'build, then\nretry')).toEqual(['build, thenretry'])
     expect(found(twice, 'the `build` again')).toEqual(['the build again'])
+  })
+
+  it('finds exactly what was selected, the marks of Markdown in code too', () => {
+    const code = row('<div class="bot-msg__text"><p>init runs, then <code>__init__</code> and <code>a_b</code>.</p></div>')
+    const at = code.textContent!.indexOf('__init__')
+    expect(found(code, '__init__', { part: 0, start: at, end: at + 8 })).toEqual(['__init__'])
+    expect(found(code, 'init', { part: 0, start: at + 2, end: at + 6 })).toEqual(['init'])
+    expect(quotedRanges(code, 'init', { part: 0, start: at + 2, end: at + 6 })[0]!.startContainer.parentElement!.tagName).toBe('CODE')
+    // Also with no place, and with one that no longer fits.
+    expect(found(code, '__init__')).toEqual(['__init__'])
+    expect(found(code, '__init__', { part: 0, start: 0, end: 8 })).toEqual(['__init__'])
+    // A "…" of its own is a letter like any other, and one that only says the quote was cut is not.
+    const wait = row('<div data-words="0"><p>Wait a moment.</p></div><div data-words="1"><p>So: Wait… then go.</p></div>')
+    expect(found(wait, 'Wait…')).toEqual(['Wait…'])
+    expect(found(wait, 'Wait…', { part: 1, start: 4, end: 9 })).toEqual(['Wait…'])
+    expect(found(wait, 'Wait a mom…')).toEqual(['Wait a mom'])
+  })
+
+  it('finds the first line of words selected on into another message where it was selected', () => {
+    const element = row('<div class="bot-msg__text"><p>retry later, retry</p></div>')
+    const starts = (place?: { part: number; start: number; end?: number }) => quotedRanges(element, 'retry\nAnd the next message', place).map((range) => range.startOffset)
+    expect(starts({ part: 0, start: 13, end: 18 })).toEqual([13])
+    // A place whose end is not known, or no longer fits.
+    expect(starts({ part: 0, start: 13 })).toEqual([13])
+    expect(starts({ part: 0, start: 12, end: 18 })).toEqual([13])
+    expect(starts()).toEqual([0])
   })
 
   it('finds the lines that are there of words selected on into another message, and none of words that are gone', () => {

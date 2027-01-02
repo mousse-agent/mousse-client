@@ -57,6 +57,25 @@ describe('a key in the box', () => {
     expect(hint()).toBeNull()
   })
 
+  it('takes out only the two halves of an AWS key, never the words between them', async () => {
+    open(vi.fn().mockResolvedValue(page([])))
+    await write('Use AKIAIOSFODNN7EXAMPLE for the nightly copy, its secret is wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY until Friday')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove it' }))
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Use  for the nightly copy, its secret is  until Friday')
+    expect(hint()).toBeNull()
+  })
+
+  it('goes on warning of a key in a message too long to go', async () => {
+    const request = vi.fn().mockResolvedValue(page([]))
+    open(request)
+    const long = `${KEY} ${'word '.repeat(4000)}`
+    await write(long)
+    fireEvent.click(screen.getByRole('button', { name: 'Send as is' }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(long))
+    expect(hint()).not.toBeNull()
+    expect(request.mock.calls.filter(([method]) => method === 'groups.send')).toEqual([])
+  })
+
   it('keeps warning while nothing can be sent', async () => {
     open(vi.fn().mockResolvedValue(page([])), false)
     await write(KEY)

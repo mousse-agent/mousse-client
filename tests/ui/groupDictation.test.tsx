@@ -72,6 +72,23 @@ it('reads whose the phone is on the computer as a Group recording begins, and di
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(FAKE_TRANSCRIPT))
 })
 
+it('goes on warning of a key in the box while a recording runs: nothing can be sent as is then', async () => {
+  const key = `sk-${'A'.repeat(48)}`
+  renderChat()
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: key } })
+  await startDictation()
+  const send = screen.getByRole('button', { name: 'Send as is' })
+  expect(send).toBeDisabled()
+  fireEvent.click(send)
+  // Nor does Enter send, or silence the hint.
+  fireEvent.submit(box.closest('form')!)
+  fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+  await waitFor(() => expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toContain(FAKE_TRANSCRIPT))
+  expect(screen.getByTestId('key-hint')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Send as is' })).toBeEnabled()
+})
+
 it('reads the holder anew for each Group recording, so one begun after the phone changed hands carries the new one', async () => {
   const started = vi.spyOn(FakeComputerSpeech.prototype, 'startRecording')
   const { connection } = renderChat()

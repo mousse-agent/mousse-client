@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerLists, ListProject, ListThread } from '../../src/connection/types'
-import { mergedKey } from '../../src/ui/sidebar/model'
+import { mergedKey, mergeLists } from '../../src/ui/sidebar/model'
 import { inPlaces, unwatched, withProjects, type ProjectPlaces } from '../../src/ui/sidebar/projectPlaces'
 import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 
@@ -192,6 +192,21 @@ describe('the Projects view', () => {
     fireEvent.click(row)
     expect(row).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('No threads yet.')).toBeInTheDocument()
+  })
+
+  it('a project of lists saved without some threads is not called empty, beside one of a computer that is', () => {
+    const onNewThread = vi.fn()
+    const merged = mergeLists([
+      { nodeId: 'away', lists: { ...lists([], [project('older work', 0)]), cut: true } },
+      { nodeId: 'here', lists: lists([], [project('new', 0)]) },
+    ])
+    render(<Sidebar lists={merged} tab="projects" onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={onNewThread} />)
+    const row = (name: string) => screen.getByText(name).closest('button')!
+    expect(row('older work')).not.toHaveAccessibleName(/No threads/)
+    fireEvent.click(row('older work'))
+    expect(row('older work')).toHaveAttribute('aria-expanded', 'true')
+    expect(onNewThread).not.toHaveBeenCalled()
+    expect(row('new')).toHaveAccessibleName(/No threads/)
   })
 
   it('a project whose threads only the filter leaves out is not called empty', () => {

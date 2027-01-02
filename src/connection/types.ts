@@ -86,6 +86,8 @@ export interface ListProject {
   /** Sidebar position on the computer. */
   order: number
   pinned: boolean
+  /** From lists without some of their threads (`ComputerLists.cut`): it may have more than they show. */
+  cut?: true
 }
 
 export type ThreadHide =
@@ -186,6 +188,8 @@ export interface ComputerLists {
   /** Run status of the threads that are not idle, their subagents counted, by thread id. */
   status: Record<string, ThreadStatus>
   receivedAt: number
+  /** Saved on this phone without some of the computer's threads, or maybe so; never on lists the computer gave. */
+  cut?: true
 }
 
 export interface ListsHandlers {

@@ -360,7 +360,7 @@ function Collapsible({ title, count, open, onToggle, icon, label, children }: { 
 function ProjectGroup({ project, threads, empty, lists, selectedId, lastThread, computer, expanded: open, onToggle, actions, hasOptions, onNewThread }: {
   project: ListProject
   threads: ListThread[]
-  /** It has no threads at all, not only none that pass the filter. */
+  /** It is known to have no threads, not only none that pass the filter or were saved. */
   empty: boolean
   lists: ComputerLists
   selectedId?: string
@@ -1007,7 +1007,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
                   key={project.id}
                   project={project}
                   threads={threads}
-                  empty={!found.byProject.has(project.id)}
+                  empty={!project.cut && !found.byProject.has(project.id)}
                   lists={lists}
                   selectedId={selectedId}
                   lastThread={lastThread}

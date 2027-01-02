@@ -33,7 +33,7 @@ import { SkillSheet } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
 import { appendSharedText, withAddedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, specificType, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
 import { draftWithQuotes, expandQuotes, quoteSourcesOf, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
-import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue } from '../lib/secretShapes'
+import { pastedSecretReplacement, pastedSecretShape, pastedSecretValue, withoutPastedSecret } from '../lib/secretShapes'
 import { rememberSendAsIs, sentAsIs, type KeySaveResult } from '../lib/keyHint'
 import { SECRET_NOT_SAVED, withoutSecret } from '../../connection/secretRequests'
 
@@ -398,18 +398,21 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   const composedFrom = useRef('')
   const latestText = useRef(text)
   latestText.current = text
-  // The key hint: hidden for good in a chat once Send as is was chosen there (or the person just sent).
+  // The key hint: hidden for good in a chat once a message with a key in it went from there, by Send as is or by Send.
   const keyChat = keyHint?.chat
+  const keyChatNow = useRef(keyChat)
+  keyChatNow.current = keyChat
   const [asIsChat, setAsIsChat] = useState(() => (keyChat && sentAsIs(keyChat) ? keyChat : undefined))
   useEffect(() => { setAsIsChat(keyChat && sentAsIs(keyChat) ? keyChat : undefined) }, [keyChat])
   const keyShape = useMemo(() => (keyChat && asIsChat !== keyChat ? pastedSecretShape(text) : undefined), [keyChat, asIsChat, text])
   const [keySaving, setKeySaving] = useState(false)
   const [keyError, setKeyError] = useState<string>()
   useEffect(() => { setKeyError(undefined) }, [text])
-  const sendAsIs = () => {
-    if (!keyChat) return
-    rememberSendAsIs(keyChat)
-    setAsIsChat(keyChat)
+  /** Once the message is taken, never before: one that did not go comes back with its hint. */
+  const sentKeyTo = (chat: string | undefined) => {
+    if (!chat) return
+    rememberSendAsIs(chat)
+    if (keyChatNow.current === chat) setAsIsChat(chat)
   }
   async function saveKey() {
     const save = keyHint?.save
@@ -443,8 +446,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   }
   const removeKey = () => {
     if (!keyShape) return
-    const key = text.slice(keyShape.start, keyShape.end)
-    setText((current) => current.split(key).join(''))
+    setText(withoutPastedSecret(text, keyShape))
   }
   // The emoji panel takes the keyboard's place under the composer. 'leaving': the keyboard is coming back into its
   // space, and the panel stays (shrinking as the keyboard rises) until it is up, so the composer does not jump.
@@ -964,7 +966,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     if (!hasContent) { if (active) onStop(); return }
     if (!canSend) return
     // Never blocking: sending with the key hint showing is Send as is.
-    if (keyShape) sendAsIs()
+    const keyTo = keyShape && keyChat
     // Sent right after a whole name, with the list still open: it is as good as picked.
     const named = suggestions.length > 0 && naming && !names!.readersFollow ? wholeName(before, names!.all) : undefined
     const { text: typed, tokens: sentTokens } = named ? withName(text, named, tokens) : { text, tokens }
@@ -992,7 +994,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const steer = goesIntoReply(invert)
     // A thread's message with files keeps its saved draft until the computer answers (`sendingDrafts`).
     if (threadFiles && files.length && draftKey) {
-      sendHeld(draftKey, typed, draft, sentQuotes, sentTokens, steer)
+      sendHeld(draftKey, typed, draft, sentQuotes, sentTokens, steer, keyTo)
       return
     }
     const sentImages = images
@@ -1046,6 +1048,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       setFiles((current) => [...sentFiles, ...current])
       setSkill((current) => current ?? sentSkill)
     } else {
+      sentKeyTo(keyTo)
       sentFiles.forEach(releaseFile)
       // A bot's own command typed out counts as run, as one picked from the list does.
       const typedCommand = slashCommands ? parseCommand(draft, commands) : undefined
@@ -1063,7 +1066,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
    * as sent until the computer answers: taken, it is cleared; not taken, the message comes back (`offer`). A composer
    * that opens meanwhile finds it the same way, and one that opens after the app restarted finds the draft itself.
    */
-  function sendHeld(key: string, typed: string, draft: string, sentQuotes: ComposerQuote[], sentTokens: BotToken[], steer: boolean) {
+  function sendHeld(key: string, typed: string, draft: string, sentQuotes: ComposerQuote[], sentTokens: BotToken[], steer: boolean, keyTo?: string) {
     // One message with files at a time: the saved draft holds it until it is taken or put back.
     if (keepSaved) {
       setNote({ tone: 'info', parts: sending
@@ -1096,6 +1099,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
           return true
         }
         if (result === true) {
+          sentKeyTo(keyTo)
           clearSavedDraft(key)
           sentDraft.files.forEach(releaseFile)
           if (sendingDrafts.get(key)?.outcome === outcome) sendingDrafts.delete(key)
@@ -2080,8 +2084,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
             {keyHint?.shared && (
               <button type="button" className="m-composer__note-action" onPointerDown={(event) => event.preventDefault()} onClick={removeKey}>Remove it</button>
             )}
-            {/* Where nothing can be sent now, the hint stays: nothing was chosen yet. */}
-            <button type="button" className="m-composer__note-action" disabled={keySaving || (keyHint?.shared && !canSend)} onPointerDown={(event) => event.preventDefault()} onClick={() => { sendAsIs(); void submit() }}>{saves ? 'Save as is' : 'Send as is'}</button>
+            {/* As Send: nothing to choose while nothing can go. */}
+            <button type="button" className="m-composer__note-action" disabled={keySaving || !canSend || dictating} onPointerDown={(event) => event.preventDefault()} onClick={() => { void submit() }}>{saves ? 'Save as is' : 'Send as is'}</button>
           </div>
         </div>
       )}

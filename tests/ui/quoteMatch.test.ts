@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { findQuoted, looseWords, ownWords } from '../../src/ui/lib/quoteMatch'
+import { findQuoted, looseWords, ownWords, quotesWhole } from '../../src/ui/lib/quoteMatch'
 import { lightUp, SHOWN_ATTRIBUTE, SHOWN_MS } from '../../src/ui/lib/lightUp'
 
 const text = (message: string) => message
@@ -29,6 +29,15 @@ describe('finding a quoted message by its words', () => {
   it('looks for a cut opening without its "…", and for the first line of a quote across messages', () => {
     expect(findQuoted(messages, text, 'Something else…')).toBe(1)
     expect(findQuoted(messages, text, 'Something else entirely.\nThe plan again: keep the', 3)).toBe(1)
+  })
+
+  it('takes a cut opening for the whole message, and a selection with a "…" of its own for these words only', () => {
+    expect(quotesWhole('Here is the plan: keep…', 'Here is the **plan**: keep the queue')).toBe(true)
+    expect(quotesWhole('All of it.', 'All of it.')).toBe(true)
+    expect(quotesWhole('Wait…', 'Wait…')).toBe(true)
+    expect(quotesWhole('Wait…', 'Wait… the queue is still full.')).toBe(false)
+    expect(quotesWhole('Wait…', 'Wait a moment. Wait… now go.')).toBe(false)
+    expect(quotesWhole('keep', 'Here is the plan: keep the queue')).toBe(false)
   })
 
   it('finds nothing for words no message before the reply has', () => {
