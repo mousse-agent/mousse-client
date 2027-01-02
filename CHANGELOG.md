@@ -6,6 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When the microphone stops during voice chat and comes back, voice chat hears you again without a tap.
+- When a part of a reply cannot be read at once, voice chat tries again instead of ending the reply.
+- When the phone's sound fails during a reply, voice chat goes on or ends the reply, and no longer stays on Speaking.
+- Leaving voice chat while it still starts now turns the microphone off at once.
 - The words of a reply in a thread fade in as they come, and the page rises evenly instead of jumping line by line.
 - A message you send to your agent or a bot pops in at the end of the chat, and the chat glides up to make room for it.
 - In a thread, tap Worked for and its steps open right below it. The line you tapped no longer jumps off the screen.

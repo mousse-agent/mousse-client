@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ClipPlayer, NO_COMPUTER_READ_MESSAGE, readAloud } from '../../src/ui/speech/readAloud'
 import type { ComputerSpeech, SpeechClip } from '../../src/connection/speech'
 
@@ -272,7 +272,7 @@ describe('a voice chat reply paused for a long time (a noise the person made ove
     URL.revokeObjectURL = vi.fn()
     const log: string[] = []
     const elements: FakeAudio[] = []
-    class FakeAudio {
+    class FakeAudio extends EventTarget {
       src = ''
       preload = ''
       preservesPitch = false
@@ -286,7 +286,7 @@ describe('a voice chat reply paused for a long time (a noise the person made ove
       onpause: ((event: Event) => void) | null = null
       onplay: ((event: Event) => void) | null = null
       private pending: Array<(error: Error) => void> = []
-      constructor() { elements.push(this) }
+      constructor() { super(); elements.push(this) }
       play(): Promise<void> {
         log.push(`${this.src}@${this.currentTime}`)
         const refused = options.reject?.(this) ?? null
@@ -490,5 +490,62 @@ describe('a voice chat reply paused for a long time (a noise the person made ove
     await tick()
     expect(log).toEqual(['blob:clip-1@0', 'blob:clip-1@0', 'blob:clip-2@0'])
     expect(heard.done).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a clip that stands still although it plays', () => {
+  const clip = (): SpeechClip => ({ bytes: new Uint8Array(4), mimeType: 'audio/mpeg', rate: 1 }) as SpeechClip
+  let playing: HTMLMediaElement[]
+  let at: number
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    playing = []
+    at = 0
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) { playing.push(this); this.dispatchEvent(new Event('play')) })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) { this.dispatchEvent(new Event('pause')) })
+    vi.spyOn(HTMLMediaElement.prototype, 'currentTime', 'get').mockImplementation(() => at)
+  })
+
+  it('ends a voice chat reply, which would otherwise show as speaking for good', async () => {
+    const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn() }
+    const player = new ClipPlayer(events)
+    player.push(clip())
+    player.end()
+    for (at = 1; at <= 10; at++) await vi.advanceTimersByTimeAsync(2_000)
+    expect(events.failed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(events.failed).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('is skipped when a message is read aloud, and the next one plays', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn() })
+    player.push(clip())
+    player.push(clip())
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(playing).toHaveLength(2)
+    expect(playing[1]).not.toBe(playing[0])
+    player.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([
+    ['the person', (player: ClipPlayer) => player.pause(), (player: ClipPlayer) => player.resume()],
+    ['the phone', () => playing[0]!.pause(), () => void playing[0]!.play()],
+  ])('is not looked at while %s has paused it, and again once it plays on', async (_who, pause, goOn) => {
+    const events = { playing: vi.fn(), done: vi.fn(), failed: vi.fn(), held: vi.fn() }
+    const player = new ClipPlayer(events)
+    player.push(clip())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(1)
+    pause(player)
+    expect(vi.getTimerCount()).toBe(0)
+    goOn(player)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(events.failed).toHaveBeenCalledOnce()
   })
 })

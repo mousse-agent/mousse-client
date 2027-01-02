@@ -6,6 +6,7 @@
 // audio element, as ClipPlayer does, in its turn.
 import type { SpeechClip, SpeechClipPart } from '../../connection/speech'
 import type { ClipPlayed } from './heardReply'
+import { keepSounding, watchElement } from './keepSounding'
 
 export interface StreamingPlayerEvents {
   playing(): void
@@ -165,6 +166,11 @@ export class StreamingClipPlayer {
   private sounded = false
   private idleSent = false
   private watchdog: ReturnType<typeof setTimeout> | null = null
+  /** The context has run for this player. */
+  private ran = false
+  /** Ends what watches over the context, and over the audio element playing. */
+  private letContext: (() => void) | null = null
+  private letElement: (() => void) | null = null
   /** `idle` and `done` wait for the speaker to play out what was scheduled. */
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private doneTimer: ReturnType<typeof setTimeout> | null = null
@@ -319,6 +325,7 @@ export class StreamingClipPlayer {
   private letGo(): void {
     this.focus?.release()
     this.focus = null
+    this.letContext?.()
     const ctx = this.ctx
     this.ctx = null
     if (ctx && !this.audio.keep) void ctx.close().catch(() => undefined)
@@ -355,6 +362,7 @@ export class StreamingClipPlayer {
       this.ctx = this.audio.context()
       this.cursor = renderTime(this.ctx)
       if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => undefined)
+      this.letContext = keepSounding(this.ctx, { idle: () => this.paused || this.live.size === 0, onLost: (error) => this.lost(error) })
     }
     return this.ctx
   }
@@ -540,16 +548,26 @@ export class StreamingClipPlayer {
     this.watchRunning(ctx)
   }
 
-  /** A context the phone never lets run would hold the reply silent for good: it fails instead, and is not used again. */
+  /**
+   * A context the phone never lets run would hold the reply silent for good: it fails instead, and is not used again. One
+   * that ran and stopped is brought back by `keepSounding`.
+   */
   private watchRunning(ctx: AudioContext): void {
-    if (this.watchdog || ctx.state === 'running') return
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
+    if (ctx.state === 'running') this.ran = true
+    else if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
+    if (this.ran || this.watchdog) return
     this.watchdog = setTimeout(() => {
       this.watchdog = null
-      if (this.stopped || this.paused || ctx.state === 'running') return
-      this.audio.broken?.()
-      this.fail(new Error('The phone did not let voice chat play its sound.'))
+      if (this.stopped || this.paused) return
+      if (ctx.state === 'running') this.ran = true
+      else this.lost(new Error('The phone did not let voice chat play its sound.'))
     }, NOT_RUNNING_MS)
+  }
+
+  /** The phone plays nothing of the context, and will not: the next turns play as ClipPlayer does. */
+  private lost(error: Error): void {
+    this.audio.broken?.()
+    this.fail(error)
   }
 
   /**
@@ -585,6 +603,7 @@ export class StreamingClipPlayer {
       this.checkDone()
     }
     element.audio.onerror = () => this.fail(new Error('The audio from the computer could not be played.'))
+    this.letElement = watchElement(element.audio, (error) => this.fail(error))
     this.sounded = true
     this.idleSent = false
     if (this.idleTimer) clearTimeout(this.idleTimer)
@@ -621,6 +640,7 @@ export class StreamingClipPlayer {
   private releaseElement(): void {
     const clip = this.elementClip
     this.elementClip = null
+    this.letElement?.()
     if (!clip?.element) return
     const { audio } = clip.element
     const { currentTime, duration } = audio

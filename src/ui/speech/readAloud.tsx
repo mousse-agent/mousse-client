@@ -7,6 +7,7 @@ import { Loader2, Pause, Play, Stop, VolumeHigh } from '../components/icons'
 import { SpeechModelSheet } from './SpeechModelSheet'
 import type { ClipPlayed } from './heardReply'
 import { offerSpeech, type BackgroundSpeech, type SpeechSource } from './backgroundVoice'
+import { watchElement } from './keepSounding'
 import './speech.css'
 
 /**
@@ -50,7 +51,7 @@ const EXCERPT_LENGTH = 80
 export const SPEAK_RETRY_DELAYS_MS = [300, 1000, 2500]
 
 /** Refusals that another try would only repeat. */
-const FINAL_CODES = new Set(['no_model', 'invalid', 'unsupported'])
+export const FINAL_CODES = new Set(['no_model', 'invalid', 'unsupported'])
 
 const warn = (message: string, error?: unknown): void => console.warn(`[read aloud] ${message}`, ...(error === undefined ? [] : [errorMessage(error)]))
 
@@ -148,6 +149,8 @@ export class ClipPlayer implements Playback {
   private paused = false
   /** Paused by the phone, which may let it go on by itself. */
   private heldByPhone = false
+  /** Ends the watch over the clip playing. */
+  private unwatch: (() => void) | null = null
 
   constructor(private readonly events: PlayerEvents) {}
 
@@ -231,6 +234,7 @@ export class ClipPlayer implements Playback {
   private release(): void {
     const current = this.current
     this.current = null
+    this.unwatch?.()
     if (!current) return
     this.endedAt = Date.now()
     listenedTo(current)
@@ -280,6 +284,7 @@ export class ClipPlayer implements Playback {
       this.next()
     }
     audio.onerror = () => this.skip(new Error('The audio from the computer could not be played.'))
+    this.unwatch = watchElement(audio, (error) => this.skip(error))
     if (this.events.held) {
       // A pause this player did not ask for, and not the one at the clip's end, is the phone's.
       audio.onpause = () => {

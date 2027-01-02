@@ -75,6 +75,9 @@ const TAKES_LANGUAGE = /^(whisper|cohere)/
 
 export const FAKE_TRANSCRIPT = 'Dictated on the phone'
 
+/** How many of the next reads fail (voiceDemo.ts). */
+export const demoReads = { fail: 0 }
+
 /** A WAV so the player has something real to play: a moment of silence, or a soft hum in words for `ms`. */
 function demoWav(ms = 0, rate = 24_000): Uint8Array {
   const samples = ms ? Math.round((ms * rate) / 1000) : 2400
@@ -299,6 +302,10 @@ export class FakeComputerSpeech implements ComputerSpeech {
   async speak(markdown: string, options: SpeakOptions): Promise<void> {
     await wait(this.delayMs, options.signal)
     if (!this.selections.readAloud) throw new SpeechError('no_model', 'No read aloud voice is chosen on this computer yet.')
+    if (demoReads.fail > 0) {
+      demoReads.fail--
+      throw new SpeechError('failed', 'The voice stopped on this computer.')
+    }
     this.spoken.push(markdown)
     this.speeds.push(options.speed)
     // With a real length, a clip for each sentence, as a computer sends them.

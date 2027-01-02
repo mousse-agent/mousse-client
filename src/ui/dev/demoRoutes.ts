@@ -18,6 +18,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=settings:voice  (a page of Settings: account, devices, voice, about; settings:voice:node-studio is one
  *     computer's voice, settings:models:node-studio:dictation or :readAloud its models)
  *   &speechSet  (the computers have listened and spoken before: models on them, a voice picked)
+ *   &voiceDemo  (voice chat over a made-up microphone, with buttons for what goes wrong: voiceDemo.ts)
  *   ?signedIn&usageDemo&screen=usage  (Usage limits, over made-up accounts on several computers: fakeUsageLimits.ts)
  *   ?signedIn&botComputers  (the Bots tab over computers of each kind: fakeBotComputers.ts; &offlineAfterMs=3000 shuts the Mac)
  *   ?signedIn&screen=reports  (Settings › About › Your reports; fakePlus.ts's &reports and &revoke switches pick the answers)

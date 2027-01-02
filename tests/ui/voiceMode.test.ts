@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest'
 import { waitFor } from '@testing-library/react'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { FakeVoiceMic } from './fakeMicrophone'
 import { frameLevel } from '../../src/ui/speech/audioLevels'
-import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, speakableOpening, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
+import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, speakableOpening, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoiceModeDeps, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import { SpeechError, type SentWords, type SpeechClip, type SpeechClipPart } from '../../src/connection/speech'
 import { LinkDownError, type ChatItem } from '../../src/connection/types'
 import { threadVoiceMessages } from '../../src/ui/speech/voiceTurn'
@@ -16,6 +16,7 @@ import { FakeConnection } from '../net/engine/harness'
 import { FULL } from '../access'
 import { NetError } from '../../src/net/errors'
 import { RoutedSpeech } from '../../src/connection/routedSpeech'
+import { SPEAK_RETRY_DELAYS_MS } from '../../src/ui/speech/readAloud'
 
 it('maps a frame to loudness', () => {
   expect(frameLevel(new Float32Array(64))).toBe(0)
@@ -770,12 +771,103 @@ describe('voice chat', () => {
     it('fails as any read does when its voice fails, and the next turn starts early again', async () => {
       const ctx = await start()
       ctx.reply('r1', 'First of all, the cache ', true)
-      ctx.reads[0]!.fail(new Error('The model crashed.'))
+      ctx.reads[0]!.fail(new SpeechError('invalid', 'The model cannot read this.'))
       await vi.waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
       expect(ctx.voice.get().notice).toContain('Read aloud failed')
       await speakTurn(ctx)
       ctx.reply('r2', 'All right then, so the ', true)
       await vi.waitFor(() => expect(ctx.texts()).toEqual(['First of all,', 'All right then,']))
+      ctx.voice.exit()
+    })
+  })
+
+  describe('a part of a reply that the computer fails to read', () => {
+    const delays = [...SPEAK_RETRY_DELAYS_MS]
+    beforeEach(() => {
+      SPEAK_RETRY_DELAYS_MS.fill(1)
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    })
+    afterEach(() => {
+      SPEAK_RETRY_DELAYS_MS.splice(0, delays.length, ...delays)
+      vi.restoreAllMocks()
+    })
+
+    /**
+     * Voice chat reads a reply of three parts, and all that comes of them is heard. `fails` says how the computer answers
+     * each try of a text; `some` of its sound comes before a failure.
+     */
+    const read = async (fails: (text: string, attempt: number) => Error | undefined, some = false) => {
+      const ctx = setup({ streaming: true })
+      onTestFinished(() => ctx.voice.exit())
+      const asked: string[] = []
+      const notes: HeardPart[][] = []
+      // A clip's length says which part it is.
+      ctx.speech.speak = async (text, options) => {
+        asked.push(text)
+        for (const player of ctx.players) player.heard = [1, 1, 1]
+        const error = fails(text, asked.filter((entry) => entry === text).length)
+        const clip = { index: 0, bytes: new Uint8Array(text.length), mimeType: 'audio/wav', rate: 1 }
+        if (!error || some) options.onClipPart?.({ ...clip, last: !error })
+        if (error) throw error
+        options.onClip(clip)
+      }
+      ctx.change({ noteHeard: async (parts) => { notes.push([...parts]) } })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      // As it is written, sentence after sentence: each is a part of its own.
+      ctx.reply('r1', 'The build passed. The', true)
+      ctx.reply('r1', 'The build passed. The tests ran. All', true)
+      ctx.reply('r1', 'The build passed. The tests ran. All is well.', false)
+      await reaches(ctx, (state) => state.phase === 'listening')
+      const { notice } = ctx.voice.get()
+      const played = ctx.players.reduce((sum, player) => sum + (player as StreamingFakePlayer).parts.length, 0)
+      await speakTurn(ctx)
+      return { asked, notes, played, notice }
+    }
+    const [FIRST, SECOND, THIRD] = ['The build passed.', 'The tests ran.', 'All is well.']
+    const crash = (...texts: string[]) => (text: string) => (texts.includes(text) ? new Error('The voice crashed.') : undefined)
+    const TRIES = delays.length + 1
+
+    it('is asked for again, and the reply is heard whole, each part once', async () => {
+      const ctx = await read((text, attempt) => (text === SECOND && attempt <= 2 ? new Error('The link broke.') : undefined))
+      expect(ctx).toEqual({ asked: [FIRST, SECOND, SECOND, SECOND, THIRD], played: 3, notice: null, notes: [] })
+    })
+
+    it.each([
+      ['the first one', FIRST, [], [{ missed: `${FIRST} ${SECOND} ${THIRD}` }]],
+      ['a later one', SECOND, [FIRST], [{ heard: FIRST, missed: `${SECOND} ${THIRD}` }]],
+    ])('ends the reading, and says so, when it keeps failing: %s', async (_which, failing, before, note) => {
+      const ctx = await read(crash(failing))
+      expect(ctx).toEqual({ asked: [...before, ...Array(TRIES).fill(failing)], played: before.length, notice: 'Read aloud failed: The voice crashed.', notes: [note] })
+    })
+
+    it('ends the reading at once when the computer would only refuse it again', async () => {
+      const ctx = await read((text) => (text === SECOND ? new SpeechError('invalid', 'There is nothing to read.') : undefined))
+      expect(ctx).toMatchObject({ asked: [FIRST, SECOND], played: 1, notice: 'Read aloud failed: There is nothing to read.' })
+    })
+
+    it('has all its tries again after one that was read', async () => {
+      const ctx = await read((text, attempt) => (text !== FIRST && attempt < TRIES ? new Error('The link broke.') : undefined))
+      expect(ctx).toMatchObject({ asked: [FIRST, ...Array(TRIES).fill(SECOND), ...Array(TRIES).fill(THIRD)], played: 3, notice: null })
+    })
+
+    it('is not asked for again once some of its sound came: the reading ends, as the next try may say it another way', async () => {
+      const ctx = await read(crash(SECOND), true)
+      expect(ctx).toMatchObject({ asked: [FIRST, SECOND], played: 2, notice: 'Read aloud failed: The voice crashed.' })
+    })
+
+    it('is not asked for again once the person stops the reply', async () => {
+      SPEAK_RETRY_DELAYS_MS.fill(30)
+      const ctx = setup()
+      ctx.speech.speak = vi.fn(async () => { throw new Error('The link broke.') })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.reply('r1', FIRST, false)
+      await vi.waitFor(() => expect(ctx.speech.speak).toHaveBeenCalledOnce())
+      ctx.voice.interrupt()
+      await pause(60)
+      expect(ctx.speech.speak).toHaveBeenCalledOnce()
+      expect(ctx.voice.get().notice).toBeNull()
       ctx.voice.exit()
     })
   })
@@ -1910,6 +2002,17 @@ describe('voice chat', () => {
     ctx.mic.fail()
     expect(ctx.voice.get().phase).toBe('error')
     expect(ctx.mic.closed).toBe(true)
+  })
+
+  it('lets go of a microphone that is still being opened when the person leaves', async () => {
+    const openMic = vi.fn(() => new Promise<never>(() => undefined)) as unknown as Mock<VoiceModeDeps['openMic']>
+    const voice = new VoiceModeController({ speech: setup().speech, openMic, createPlayer: (events) => new FakePlayer(events) })
+    void voice.start()
+    await vi.waitFor(() => expect(openMic).toHaveBeenCalledOnce())
+    const [, leaving] = openMic.mock.calls[0]!
+    expect(leaving?.aborted).toBe(false)
+    voice.exit()
+    expect(leaving?.aborted).toBe(true)
   })
 
   describe('ending by itself after a long quiet', () => {
