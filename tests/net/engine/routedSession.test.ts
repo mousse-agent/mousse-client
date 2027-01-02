@@ -144,6 +144,12 @@ describe('RoutedSessionLink', () => {
     await expect(link.rpc('threads.archive', { threadId: 't1', archived: true })).rejects.toMatchObject({ code: 'thread_busy', details: { blockers } })
   })
 
+  it('keeps why the computer could not read GitHub, and when it can again', async () => {
+    const details = { reason: 'rate-limited', resetAt: '2026-12-24T15:00:00.000Z' }
+    const { link } = make((stream) => stream.send({ t: 'result', result: { ok: false, error: { code: 'pull_request_rate_limited', message: 'Limit.', details: { ...details, host: 'github.com' } } } }))
+    await expect(link.rpc('routed.pullRequests.list', { projectId: 'p1' })).rejects.toMatchObject({ code: 'pull_request_rate_limited', message: 'Limit.', details })
+  })
+
   it('keeps the reason a refusal gives, such as a phone without the grant', async () => {
     const { link } = make((stream) => stream.send({ t: 'result', result: { ok: false, error: { code: 'forbidden', message: 'forbidden', reason: 'capability' } } }))
     await expect(link.rpc('routed.pty.list', { threadId: 'x' })).rejects.toMatchObject({ code: 'forbidden', reason: 'capability' })

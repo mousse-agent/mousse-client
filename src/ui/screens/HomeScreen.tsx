@@ -9,6 +9,7 @@ import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Proj
 import { useComputer, useComputers, useComputerViews, useConnection, useConnectionContext, useSpeech } from '../hooks/connection'
 import { useHeldFor } from '../hooks/useHeldFor'
 import { useIsWide } from '../hooks/useMediaQuery'
+import type { ListedProject } from '../github/ProjectPullRequests'
 import { useRouter, type BotPageTab, type BotPanel, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { usePlus } from '../hooks/plus'
@@ -80,7 +81,7 @@ function lostMessage(name: string, view: ComputerView): string {
 }
 
 /** The thread shown, with its page open at `panel` (ThreadPanels.tsx); in Files, at the folder `path` or the `file`. */
-export interface SelectedThread { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest }
+export interface SelectedThread { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest; list?: boolean }
 
 /** Takes a chat shown beside the list off the stack, with any page open over it: wide, a chat opens in its place. */
 const besideList = (route: Route) => route.name === 'thread' || route.name === 'bot'
@@ -418,7 +419,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const selectedComputer = selected ? byNode.get(selected.nodeId) : undefined
   const createComputerName = selectedBot ? byNode.get(selectedBot.nodeId)?.name : undefined
   const pane = selected
-    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} panel={selected.panel} path={selected.path} file={selected.file} pullRequest={selected.pullRequest} name={selectedComputer?.name ?? 'Computer'} wide={wide} menu={threadMenu} />
+    ? <ThreadPane nodeId={selected.nodeId} threadId={selected.threadId} panel={selected.panel} path={selected.path} file={selected.file} pullRequest={selected.pullRequest} list={selected.list} name={selectedComputer?.name ?? 'Computer'} wide={wide} menu={threadMenu} />
     : selectedBot ? <ErrorBoundary what="this bot's chat" resetKey={selectedBot.botId}><BotPane nodeId={selectedBot.nodeId} botId={selectedBot.botId} panel={selectedBot.panel} name={createComputerName ?? 'Computer'} wide={wide} /></ErrorBoundary> : null
   const threadOptions = (
     <>
@@ -594,7 +595,7 @@ function useActionsOffer(session: ComputerSession | undefined, active: boolean):
 }
 
 /** One thread on its computer: the timeline and composer once connected, or why it cannot open; its page (ThreadPanels.tsx) opens over it at `panel`. */
-function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wide, menu }: { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest; name: string; wide: boolean; menu?: ThreadMenu }) {
+function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, list, name, wide, menu }: { nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest; list?: boolean; name: string; wide: boolean; menu?: ThreadMenu }) {
   const router = useRouter()
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
@@ -655,6 +656,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   }, [chat, session, showPanel])
   // One in such a page opens over it, so Back returns to that page.
   const openPullRequest = useCallback((picked: LinkedPullRequest) => router.push({ name: 'thread', nodeId, threadId, panel: 'pullRequest', pullRequest: picked }), [router, nodeId, threadId])
+  const openPullRequests = useCallback(() => router.push({ name: 'thread', nodeId, threadId, panel: 'pullRequest', list: true }), [router, nodeId, threadId])
   const openPageLink = useCallback((href: string): boolean => {
     const linked = parseGitHubPageUrl(href)
     if (linked) openPullRequest({ ...linked, url: href })
@@ -678,7 +680,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const screen = useRef<HTMLElement>(null)
   // A terminal and the thread's changes go on over the next connection, so they stay through a drop as the thread does.
   const pageReady = Boolean(panel === 'terminal' || panel === 'changes' ? threadSession : session) && link !== 'removed' && mayWrite((session ?? threadSession)?.access)
-  const open = useMemo(() => (panel ? { view: panel, path, file, pullRequest } : undefined), [panel, path, file, pullRequest])
+  const open = useMemo(() => (panel ? { view: panel, path, file, pullRequest, list } : undefined), [panel, path, file, pullRequest, list])
   const swipePage = useSwipePage(screen, open, pageReady, () => showPanel('choose'))
   const changes = store.changes()
   // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
@@ -696,6 +698,12 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     ...(lists ? { sideChats: true } : {}),
     ...(actionsOffer !== undefined ? { actions: actionsOffer } : {}),
   }), [asked, terminalsOffered, filesOffered, lists, actionsOffer])
+  // The thread's project, whose open pull requests its panel lists; how checks stand is in the rows of all threads.
+  const showsPullRequests = shownView === 'pullRequest'
+  const projectId = thread?.projectId
+  const project = useMemo((): ListedProject | undefined => (showsPullRequests && lists && projectId && projectName !== undefined
+    ? { id: projectId, name: projectName, known: [...lists.threads, ...(lists.unlisted ?? [])].flatMap((entry) => entry.pullRequests ?? []) }
+    : undefined), [showsPullRequests, lists, projectId, projectName])
   const openPanel = (kind: ThreadPanelKind) => () => showPanel(kind)
   const filesButton = filesOffered
     ? <IconButton label="Files" onClick={openPanel('files')}><Folder size={20} /></IconButton>
@@ -719,6 +727,8 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
           file={swipePage.shown?.file}
           pullRequest={swipePage.shown?.pullRequest}
           pullRequests={thread?.pullRequests}
+          list={swipePage.shown?.list}
+          project={project}
           offers={offers}
           {...(changes ? { changes } : {})}
           {...(session?.panels ? { panels: session.panels } : {})}
@@ -731,6 +741,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
           onOpenInBrowser={openInBrowser}
           onPageLink={openPageLink}
           onPullRequest={openPullRequest}
+          onPullRequests={openPullRequests}
           closing={!panel}
         />
       </ErrorBoundary>

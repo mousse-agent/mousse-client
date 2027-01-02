@@ -12,6 +12,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When your bot asks before it sends something you asked for in a Group, the card says which Group and channel it was.
 - Tap the quote above a message in a bot's chat and the exact words it quotes light up, not the whole message.
 - A project without threads has a grey name and a 0 in its row. Tap it to start a thread there.
+- A pull request has a bell: the thread gets a line when something changes on it, or its agent wakes up and acts on it.
+- A thread's Pull request panel lists all open pull requests of the project. Tap one to read, review or merge it.
 - Projects with the most threads are on top, and the thread filter can show the threads in no project.
 - A thread's row shows how its pull requests stand, and its Pull request panel lists them all.
 - Pictures from the web now show in a bot's chat. The bot's computer fetches them, so the website never sees your phone.

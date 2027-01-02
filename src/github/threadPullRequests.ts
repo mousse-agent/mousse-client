@@ -151,3 +151,45 @@ export function standing(entry: ThreadPullRequest): { label?: string; checks?: {
   const checks = openChecks(entry)
   return { ...(entry.state ? { label: badgeOf(entry)!.label } : {}), ...(checks ? { checks } : {}) }
 }
+
+/** One of a project's open pull requests, as its computer lists them. */
+export interface OpenPullRequest extends ThreadPullRequest {
+  author: string
+  headRefName: string
+  updatedAt: string
+}
+
+/** The computer's list of a project's open pull requests, in its order: the one that changed last first. Broken entries are left out. */
+export function openPullRequestsOf(value: readonly unknown[]): OpenPullRequest[] {
+  return value.flatMap((item) => {
+    if (!isObject(item)) return []
+    // The repository is named by the address alone.
+    const nameWithOwner = /^\/([^/]+\/[^/]+)\/pull\/\d+\/?$/.exec(webUrl(item.url)?.pathname ?? '')?.[1]
+    const entry = entryOf({ ...item, nameWithOwner, state: 'open' })
+    if (!entry) return []
+    const text = (key: string) => (typeof item[key] === 'string' ? item[key] as string : '')
+    return [{ ...entry, author: text('author'), headRefName: text('headRefName'), updatedAt: text('updatedAt') }]
+  })
+}
+
+/** The list does not say how checks stand. The threads' rows do for theirs, which the computer keeps up to date. */
+export function withKnownChecks(list: readonly OpenPullRequest[], known: readonly ThreadPullRequest[]): OpenPullRequest[] {
+  const counts = new Map<string, ThreadPullRequest>()
+  for (const entry of known) {
+    const key = entry.url.toLowerCase()
+    if (entry.checkCounts && (entry.askedAt ?? 0) >= (counts.get(key)?.askedAt ?? 0)) counts.set(key, entry)
+  }
+  return list.map((entry) => {
+    const checkCounts = counts.get(entry.url.toLowerCase())?.checkCounts
+    return checkCounts ? { ...entry, checkCounts } : entry
+  })
+}
+
+/** Those whose number, title, author or branch has every word of `query`. */
+export function findPullRequests(list: readonly OpenPullRequest[], query: string): readonly OpenPullRequest[] {
+  const words = query.trim().toLowerCase().replace(/^#/, '').split(/\s+/).filter(Boolean)
+  return words.length ? list.filter((entry) => {
+    const text = `${entry.number} ${entry.title ?? ''} ${entry.author} ${entry.headRefName}`.toLowerCase()
+    return words.every((word) => text.includes(word))
+  }) : list
+}

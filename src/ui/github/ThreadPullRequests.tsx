@@ -1,6 +1,6 @@
 // Every pull request a thread came with or made, in its Pull request panel: how many there are and how they stand over the
 // one that shows, and the list a tap away. They stand as the thread's row in the lists has them, so nothing is read for it.
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { badgeOf, byRepository, identityOf, isSamePullRequest, standing, stateCounts, type ThreadPullRequest } from '../../github/threadPullRequests'
 import { Check, ChevronRight, GitPullRequest } from '../components/icons'
 import { ListRow } from '../components/primitives'
@@ -10,6 +10,21 @@ import type { LinkedPullRequest } from '../state/router'
 
 type Shown = { host: string; nameWithOwner: string; number: number }
 
+/** One in a list: how it stands by its icon, `detail` under its title. */
+export function PullRequestRow({ entry, detail, current = false, onPick }: { entry: ThreadPullRequest; detail: ReactNode; current?: boolean; onPick(): void }) {
+  const badge = badgeOf(entry)
+  const Icon = badge ? PULL_REQUEST_ICONS[badge.label] : GitPullRequest
+  return (
+    <ListRow
+      leading={<Icon size={20} className="m-gh-pulls__icon" data-tone={badge?.tone} aria-hidden="true" />} title={entry.title ?? `Pull request #${entry.number}`}
+      detail={<>#{entry.number}{detail}</>} trailing={current ? <Check size={18} aria-label="On screen" /> : undefined} onClick={onPick}
+    />
+  )
+}
+
+/** " · 2 failing", in its tone. */
+export const checksWords = (checks: ReturnType<typeof standing>['checks']): ReactNode => checks && <> · <span data-tone={checks.tone}>{checks.words}</span></>
+
 export function PullRequestRows({ entries, shown, onPick }: { entries: readonly ThreadPullRequest[]; shown?: Shown; onPick(picked: LinkedPullRequest, current: boolean): void }) {
   return (
     <div className="m-list m-gh-menu m-gh-pulls">
@@ -17,17 +32,9 @@ export function PullRequestRows({ entries, shown, onPick }: { entries: readonly 
         <div key={repository ?? ''} role="group" aria-label={repository}>
           {repository && <p className="m-gh-pulls__repository">{repository}</p>}
           {group.map((entry) => {
-            const badge = badgeOf(entry)
-            const Icon = badge ? PULL_REQUEST_ICONS[badge.label] : GitPullRequest
             const { label, checks } = standing(entry)
             const current = shown !== undefined && isSamePullRequest(entry, shown)
-            return (
-              <ListRow
-                key={entry.url} leading={<Icon size={20} className="m-gh-pulls__icon" data-tone={badge?.tone} aria-hidden="true" />} title={entry.title ?? `Pull request #${entry.number}`}
-                detail={<>#{entry.number}{label && ` · ${label}`}{checks && <> · <span data-tone={checks.tone}>{checks.words}</span></>}</>}
-                trailing={current ? <Check size={18} aria-label="On screen" /> : undefined} onClick={() => onPick(identityOf(entry), current)}
-              />
-            )
+            return <PullRequestRow key={entry.url} entry={entry} detail={<>{label && ` · ${label}`}{checksWords(checks)}</>} current={current} onPick={() => onPick(identityOf(entry), current)} />
           })}
         </div>
       ))}

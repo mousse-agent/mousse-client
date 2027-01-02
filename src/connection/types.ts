@@ -329,6 +329,8 @@ export interface ChatItem {
   parts?: ChatPart[]
   /** On a `compaction` row: a person started it (`/compact`), so messages sent meanwhile wait until it ends. */
   compactionManual?: boolean
+  /** On Mousse's line of something that happened meanwhile (on a watched pull request): no part of the turn before it. */
+  meanwhile?: boolean
   /** Mousse's line that a Stop, a restart or a crash cut the turn off: it shows nothing itself. */
   turnEnd?: TurnEnd
   /** A message of yours sent into a reply already running (Steer): it joins that turn, not a turn of its own. */
