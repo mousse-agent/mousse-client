@@ -95,11 +95,13 @@ describe.skipIf(!ready)('the rows of Home’s Threads and Bots lists', () => {
         crossed: crossed.length,
         // A few letters of a project's name at least, or all of a short one.
         project: project.clientWidth >= 48 || project.scrollWidth <= project.clientWidth,
-        says: (row.querySelector('.m-sb-card__now')?.clientWidth ?? 99) >= 48,
-        marks: end.childElementCount === 0 || end.scrollWidth <= end.clientWidth,
+        // What it says beside the project, and the marks at the end, each with room.
+        says: [row.querySelector('.m-sb-card__now')].map((now) => now && now.clientWidth >= 48 && now.textContent)[0],
+        marks: end.scrollWidth <= end.clientWidth && end.childElementCount,
       }
     }))
     await page.close()
-    expect(rows).toEqual(Array(4).fill({ crossed: 0, project: true, says: true, marks: true }))
+    const hidden = query === 'hidden' ? 'Hidden until reply' : ''
+    expect(rows).toEqual([['Waiting for your secret', 3], ['Working 2h', 3], ['', 0], ['', 0]].map(([says, marks]) => ({ crossed: 0, project: true, says: `${says}${hidden}` || null, marks })))
   }, 90_000)
 })

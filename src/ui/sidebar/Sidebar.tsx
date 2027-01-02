@@ -294,7 +294,7 @@ const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, 
   // The time is written as on a bot's row; how long a working thread has been at it stands in words beside its project.
   const time = rowTime(thread.updatedAt, new Date(now))
   const age = status?.state === 'processing' ? threadAge(status.since ?? thread.updatedAt, now) : undefined
-  const working = age && (age === 'now' ? 'Working' : `Working ${age}`)
+  const working = age === undefined ? undefined : age && age !== 'now' ? `Working ${age}` : 'Working'
   const tone = status ? STATUS_TONES[status.state] : undefined
   const secret = !!status?.secret
   const hiddenText = showHidden ? hiddenLabel(thread, 'short', now) : undefined

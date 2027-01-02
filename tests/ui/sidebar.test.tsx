@@ -179,10 +179,10 @@ describe('sidebar', () => {
         const times = [at(10, 13), at(9, 13), at(3, 13)]
         const lists: ComputerLists = {
           projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
-          threads: [...times.map((when, index) => thread(`t${index}`, when, `Thread ${index}`)), thread('busy', at(10, 14), 'Busy thread')],
+          threads: [...times.map((when, index) => thread(`t${index}`, when, `Thread ${index}`)), thread('busy', at(10, 14), 'Busy thread'), thread('undated', 0, 'Undated thread')],
           chats: [],
           bots: times.map((when, index) => bot(`b${index}`, when, `Bot ${index}`)),
-          status: { busy: { state: 'processing', since: at(10, 12) } },
+          status: { busy: { state: 'processing', since: at(10, 12) }, undated: { state: 'processing' } },
           receivedAt: 0,
         }
         saveGroupByStatus(false)
@@ -198,6 +198,9 @@ describe('sidebar', () => {
         expect(within(row('Busy thread')).getByLabelText('Working 3h')).toBeInTheDocument()
         expect(row('Busy thread').querySelector('.m-sb-card__working')).toHaveTextContent('Working 3h')
         expect(row('Thread 0').querySelector('.m-sb-card__working')).toBeNull()
+        // Without a time it still says that it works, and shows none.
+        expect(within(row('Undated thread')).getByLabelText('Working')).toBeInTheDocument()
+        expect(row('Undated thread').querySelector('.bot-row-time')).toBeNull()
         list.unmount()
         show('chats')
         expect(threadTimes).toEqual([0, 1, 2].map((index) => time(screen.getByRole('button', { name: `Message Bot ${index}` }))))
