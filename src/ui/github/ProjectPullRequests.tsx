@@ -25,7 +25,7 @@ interface Listing {
   onPick(picked: LinkedPullRequest): void
 }
 
-/** From this many on there is a search field. */
+/** From this many on there is a search field. It stays while it holds words, so they can be cleared. */
 const SEARCH_FROM = 9
 
 /** Where the list was left for the one picked in it. */
@@ -61,7 +61,7 @@ function Listed({ open: { list, at, problem, refresh }, nodeId, threadId, projec
     const found = findPullRequests(all, query)
     content = <>
       {problem && <Notice tone="info">{problem} This list was read {agoWords(at!)}.</Notice>}
-      {all.length >= SEARCH_FROM && <SearchField value={query} onChange={setQuery} placeholder="Find by title, number or author" aria-label="Find a pull request" />}
+      {(all.length >= SEARCH_FROM || query) && <SearchField value={query} onChange={setQuery} placeholder="Find by title, number or author" aria-label="Find a pull request" />}
       {found.length > 0
         ? <div className="m-list m-gh-menu m-gh-pulls">{found.map((entry) => <PullRequestRow key={entry.url} entry={entry} detail={words(entry)} onPick={() => pick(entry)} />)}</div>
         : <div className="m-files__state"><GitPullRequest size={28} aria-hidden="true" /><p>{all.length ? 'Nothing matches.' : 'No open pull requests.'}</p></div>}

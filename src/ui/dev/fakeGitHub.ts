@@ -439,16 +439,16 @@ export class FakeGitHub implements GitHubApi {
   private watchOf(threadId: string, { number }: GitHubTarget): PullRequestWatch {
     const watch = this.watches.get(threadId)
     const on = watch !== undefined && watch.mode !== 'off'
-    if (watch?.number !== number) return { mode: 'off', state: 'off', linked: false, ...(on ? { other: watch.number } : {}) }
+    if (watch?.number !== number) return { mode: 'off', state: 'off', ...(on ? { other: watch.number } : {}) }
     if (on && watch.nextAt <= Date.now()) watch.nextAt = Date.now() + 60_000
-    return { mode: watch.mode, state: on ? 'watching' : 'off', linked: true, ...(on ? { nextCheckAt: new Date(watch.nextAt).toISOString() } : {}) }
+    return { mode: watch.mode, state: on ? 'watching' : 'off', ...(on ? { nextCheckAt: new Date(watch.nextAt).toISOString() } : {}) }
   }
 
   watch(threadId: string, target: GitHubTarget): Promise<PullRequestWatch | undefined> {
     return this.answer('watch', threadId, () => (demoFlag('prOlder') ? undefined : this.watchOf(threadId, target)))
   }
 
-  setWatch(threadId: string, target: GitHubTarget, mode: PullRequestWatchMode): Promise<PullRequestWatch> {
+  setWatch(threadId: string, target: GitHubTarget, mode: PullRequestWatchMode): Promise<PullRequestWatch | undefined> {
     return this.answer('setWatch', threadId, () => {
       this.watches.set(threadId, { number: target.number, mode, nextAt: Date.now() + 40_000 })
       // A person is not there to comment, so one does a little later. Tests have no time to pass.

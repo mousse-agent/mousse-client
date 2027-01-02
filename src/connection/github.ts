@@ -63,8 +63,11 @@ export interface GitHubApi {
   openPullRequests(projectId: string, force?: boolean): Promise<OpenPullRequest[]>
   /** The thread's watch for this pull request; undefined where there is none to set: an older computer, or one of another repository. */
   watch(threadId: string, target: GitHubTarget): Promise<PullRequestWatch | undefined>
-  /** `link`: the thread is not linked to it yet, so the computer does that first (never one of another repository, see `watch`). */
-  setWatch(threadId: string, target: GitHubTarget, mode: PullRequestWatchMode, link: boolean): Promise<PullRequestWatch>
+  /**
+   * Sets it, linking the thread to this pull request first where it can be. When the thread is linked to another one by now
+   * and that can't be changed from here, nothing is set; the answer is how things stand, as `watch` has it.
+   */
+  setWatch(threadId: string, target: GitHubTarget, mode: PullRequestWatchMode): Promise<PullRequestWatch | undefined>
   /** Hears when the thread's watch may stand otherwise, while the thread is open; `news`: it saw something change on GitHub. */
   onWatch(threadId: string, listener: (news: boolean) => void): () => void
 }
@@ -192,8 +195,22 @@ export class SessionGitHub implements GitHubApi {
     return watchOf(part(status, 'status', (value) => typeof value.mode === 'string'), link, linked)
   }
 
-  async setWatch(threadId: string, target: GitHubTarget, mode: PullRequestWatchMode, link: boolean): Promise<PullRequestWatch> {
-    const params = { threadId, watch: mode, ...(link && mode !== 'off' ? { number: target.number } : {}) }
+  async setWatch(threadId: string, target: GitHubTarget, mode: PullRequestWatchMode): Promise<PullRequestWatch | undefined> {
+    // The call acts on the pull request the thread is linked to, which can be another one since the bell was read. Turned
+    // on with a number, the computer links that one of the folder's repository first. Where that repository can't be read,
+    // the link alone has to do.
+    let unread: unknown
+    const own = mode !== 'off' && await this.isOwn(threadId, target).catch((error: unknown) => { unread = error; return false })
+    const link = threadLink((await routedRead(this.link, 'threads.get', { threadId })).thread)
+    const linked = link !== undefined && same(link, target)
+    // The computer compares numbers alone, so it would take the same number of another repository for this one.
+    if (!linked && (!own || link?.number === target.number)) {
+      if (unread) throw unread
+      return this.watch(threadId, target)
+    }
+    // A small gap is left: the link can move between that read and this call. Off, and one of another repository, then act
+    // on the pull request it moved to; an own one is linked back, unless it moved to the same number elsewhere.
+    const params = { threadId, watch: mode, ...(own ? { number: target.number } : {}) }
     const answer = await routedRead(this.link, 'pullRequests.watch', params, { idem: crypto.randomUUID() })
     const now = threadLink(answer.thread)
     return watchOf(part(answer, 'status', (value) => typeof value.mode === 'string'), now, now !== undefined && same(now, target))

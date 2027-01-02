@@ -7,9 +7,10 @@ import { Bell, Check } from '../components/icons'
 import { IconButton, ListRow, Notice, Spinner } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { formatDurationShort } from '../timeline/format'
+import { showToast } from '../toast/toastStore'
 
 const MODES: ReadonlyArray<{ mode: PullRequestWatchMode; label: string; detail: string }> = [
-  { mode: 'off', label: 'Off', detail: 'Only checks when you open it' },
+  { mode: 'off', label: 'Off', detail: 'Nothing is written in the thread' },
   { mode: 'notify', label: 'Tell me', detail: 'A line in the thread when it changes' },
   { mode: 'wake', label: 'Wake the agent', detail: 'It acts on reviews, checks and conflicts' },
 ]
@@ -42,38 +43,59 @@ export function watchLine({ state, paused, nextCheckAt, ended }: PullRequestWatc
   return state === 'ended' && ended ? (ENDS[ended] ? `Ended: ${ENDS[ended]}` : 'Ended') : undefined
 }
 
+/** Once a check is due the open sheet asks how it went: after this long, then twice as long each time, up to the limit. */
+const ASK_AGAIN_MS = 2_000
+const ASK_LIMIT_MS = 30_000
+
 /** The thread's watch of an open pull request; undefined until it is known, and where there is none to set. */
 function useWatch(api: GitHubApi, threadId: string, { host, nameWithOwner, number }: GitHubTarget, onNews: () => void) {
   const [watch, setWatch] = useState<PullRequestWatch>()
   const asked = useRef(0)
   /** Answers to what was asked up to here say what was. */
   const heard = useRef(0)
+  /** The page still shows this pull request: what was asked or set for it says nothing of another. */
+  const live = useRef(true)
   const news = useRef(onNews)
   news.current = onNews
   const ask = useCallback(async () => {
     const at = ++asked.current
     // One that can't be read leaves what was known: the page says itself when GitHub or the computer is out of reach.
     const next = await api.watch(threadId, { host, nameWithOwner, number }).catch(() => false as const)
-    if (next === false || at <= heard.current) return
+    if (next === false || !live.current || at <= heard.current) return
     heard.current = at
     setWatch(next)
   }, [api, threadId, host, nameWithOwner, number])
   useEffect(() => {
-    setWatch(undefined)
+    live.current = true
     void ask()
     const off = api.onWatch(threadId, (changed) => { void ask(); if (changed) news.current() })
-    return () => { heard.current = asked.current; off() }
+    return () => { live.current = false; off() }
   }, [api, threadId, ask])
-  const set = useCallback(async (mode: PullRequestWatchMode, link: boolean) => {
-    const next = await api.setWatch(threadId, { host, nameWithOwner, number }, mode, link)
+  const set = useCallback(async (mode: PullRequestWatchMode) => {
+    const next = await api.setWatch(threadId, { host, nameWithOwner, number }, mode)
+    if (!live.current) return
     heard.current = asked.current
     setWatch(next)
+    if (!next) showToast({ message: 'This thread is linked to another pull request now, so nothing was changed.' })
   }, [api, threadId, host, nameWithOwner, number])
   return { watch, ask, set }
 }
 
-/** `onNews`: the watch saw something change on GitHub. */
-export function WatchButton({ api, threadId, target, onNews }: { api: GitHubApi; threadId: string; target: GitHubTarget; onNews(): void }) {
+interface WatchButtonProps {
+  api: GitHubApi
+  threadId: string
+  target: GitHubTarget
+  /** The watch saw something change on GitHub. */
+  onNews(): void
+}
+
+/** Each pull request has a bell of its own: the page can turn to another one while the sheet is open or a choice is sent. */
+export function WatchButton(props: WatchButtonProps) {
+  const { host, nameWithOwner, number } = props.target
+  return <PullRequestBell key={`${props.threadId} ${host}/${nameWithOwner}#${number}`} {...props} />
+}
+
+function PullRequestBell({ api, threadId, target, onNews }: WatchButtonProps) {
   const { watch, ask, set } = useWatch(api, threadId, target, onNews)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState<PullRequestWatchMode>()
@@ -83,14 +105,16 @@ export function WatchButton({ api, threadId, target, onNews }: { api: GitHubApi;
   const due = watch?.nextCheckAt ? Date.parse(watch.nextCheckAt) : undefined
   useEffect(() => {
     if (!open || due === undefined) return undefined
-    let asking = false
+    let askAt = due
+    let wait = ASK_AGAIN_MS
     const look = () => {
       if (document.visibilityState === 'hidden') return
       const at = Date.now()
       setNow(at)
-      if (due > at || asking) return
-      asking = true
-      void ask().then(() => { asking = false })
+      if (at < askAt) return
+      askAt = Infinity
+      // Answered with another time to check at, this starts over.
+      void ask().then(() => { askAt = Date.now() + wait; wait = Math.min(wait * 2, ASK_LIMIT_MS) })
     }
     setNow(Date.now())
     const timer = setInterval(look, 1000)
@@ -106,7 +130,7 @@ export function WatchButton({ api, threadId, target, onNews }: { api: GitHubApi;
     setBusy(next)
     setError(undefined)
     try {
-      await set(next, !watch.linked)
+      await set(next)
       setNow(Date.now())
     } catch (failure) {
       setError(gitHubMessage(failure, 'The watch could not be changed.'))

@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { NetError } from '../../src/net/errors'
+import type { GitHubApi } from '../../src/connection/github'
+import { openPullRequestsOf } from '../../src/github/threadPullRequests'
 import type { PullRequestWatch } from '../../src/github/watch'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { FakeGitHub } from '../../src/ui/dev/fakeGitHub'
-import { forgetOpenPullRequests } from '../../src/ui/github/useOpenPullRequests'
+import { forgetOpenPullRequests, useOpenPullRequests } from '../../src/ui/github/useOpenPullRequests'
 import { forgetPages } from '../../src/ui/github/usePage'
-import { watchLine } from '../../src/ui/github/Watch'
+import { WatchButton, watchLine } from '../../src/ui/github/Watch'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => {
@@ -68,6 +70,21 @@ describe('the open pull requests of the thread’s project', () => {
     await page('Thread panels on the phone')
   })
 
+  it('keep the search while it holds words, when fewer are left than it is there for', async () => {
+    open('t-icons')
+    const list = await region()
+    const field = () => within(list).queryByRole('searchbox', { name: 'Find a pull request' })
+    await within(list).findByRole('button', { name: /A quieter haptic/ })
+    fireEvent.change(field()!, { target: { value: 'redraws' } })
+    const few = (await new FakeGitHub().openPullRequests('p-client')).slice(0, 3)
+    vi.spyOn(FakeGitHub.prototype, 'openPullRequests').mockResolvedValue(few)
+    press('Refresh the list')
+    expect(await within(list).findByText('Nothing matches.')).toBeInTheDocument()
+    press('Clear search')
+    expect(within(list).getByRole('button', { name: /Thread panels on the phone/ })).toBeInTheDocument()
+    expect(field()).toBeNull()
+  })
+
   it('say that none is open', async () => {
     open('t-landing')
     expect(await within(await screen.findByRole('region', { name: 'Open in website' })).findByText('No open pull requests.')).toBeInTheDocument()
@@ -114,6 +131,40 @@ describe('the open pull requests of the thread’s project', () => {
   })
 })
 
+describe('the kept list of open pull requests', () => {
+  const entry = (number: number) => openPullRequestsOf([{ number, title: `Change ${number}`, url: `https://github.com/acme/garden/pull/${number}`, author: 'noor' }])
+  /** Reads answered by hand, in the order they began. */
+  const held = () => {
+    const answers: Array<(number: number) => Promise<void>> = []
+    const api = { openPullRequests: () => new Promise((resolve) => { answers.push(async (number) => { await act(async () => resolve(entry(number))) }) }) } as unknown as GitHubApi
+    const mount = () => renderHook(() => useOpenPullRequests(api, 'node-a', 'p1'))
+    /** What one that opens now shows before its own read is answered. */
+    const kept = () => { const { result, unmount } = mount(); const numbers = result.current.list?.map(({ number }) => number); unmount(); return numbers }
+    return { answers, mount, kept }
+  }
+
+  it('is the one read last, whichever answer comes last', async () => {
+    const { answers, mount, kept } = held()
+    mount().unmount()
+    const { result } = mount()
+    await answers[1]!(2)
+    await answers[0]!(1)
+    expect(result.current.list?.map(({ number }) => number)).toEqual([2])
+    expect(kept()).toEqual([2])
+  })
+
+  it('stays forgotten when an answer comes after the phone lost the computer', async () => {
+    const { answers, mount, kept } = held()
+    mount()
+    forgetOpenPullRequests('node-a')
+    await answers[0]!(1)
+    expect(kept()).toBeUndefined()
+    mount()
+    await answers.at(-1)!(2)
+    expect(kept()).toEqual([2])
+  })
+})
+
 describe('the bell of a pull request', () => {
   const bell = (name = 'Watch this pull request') => screen.findByRole('button', { name })
 
@@ -123,7 +174,7 @@ describe('the bell of a pull request', () => {
     fireEvent.click(await bell())
     const choices = within(sheet()).getAllByRole('radio')
     expect(choices.map((row) => [row.textContent, row.getAttribute('aria-checked')])).toEqual([
-      ['OffOnly checks when you open it', 'true'], ['Tell meA line in the thread when it changes', 'false'], ['Wake the agentIt acts on reviews, checks and conflicts', 'false'],
+      ['OffNothing is written in the thread', 'true'], ['Tell meA line in the thread when it changes', 'false'], ['Wake the agentIt acts on reviews, checks and conflicts', 'false'],
     ])
     expect(sheet()).toHaveTextContent('This phone gets no notification. What changed is in the thread when you open it.')
     fireEvent.click(choices[1]!)
@@ -134,7 +185,7 @@ describe('the bell of a pull request', () => {
     fireEvent.click(within(sheet()).getByRole('radio', { name: /Off/ }))
     await bell()
     const target = expect.objectContaining({ nameWithOwner: 'mousse-agent/mousse-client', number: 412 })
-    expect(set.mock.calls).toEqual([['t-redesign', target, 'notify', false], ['t-redesign', target, 'wake', false], ['t-redesign', target, 'off', false]])
+    expect(set.mock.calls).toEqual([['t-redesign', target, 'notify'], ['t-redesign', target, 'wake'], ['t-redesign', target, 'off']])
   })
 
   it('links the thread to one it does not watch yet, and says what that ends', async () => {
@@ -149,7 +200,63 @@ describe('the bell of a pull request', () => {
     fireEvent.click(within(sheet()).getByRole('radio', { name: /Tell me/ }))
     expect(await within(sheet()).findByText('At most 50 threads can watch a pull request at once.')).toBeInTheDocument()
     expect(within(sheet()).getByRole('radio', { name: /Off/ })).toBeChecked()
-    expect(set).toHaveBeenCalledWith('t-icons', expect.objectContaining({ number: 420 }), 'notify', true)
+    expect(set).toHaveBeenCalledWith('t-icons', expect.objectContaining({ number: 420 }), 'notify')
+  })
+
+  it('says so when the thread is linked to another one by now, and nothing was set', async () => {
+    vi.spyOn(FakeGitHub.prototype, 'setWatch').mockResolvedValue(undefined)
+    open('t-redesign')
+    fireEvent.click(await bell())
+    fireEvent.click(within(sheet()).getByRole('radio', { name: /Tell me/ }))
+    expect(await screen.findByText('This thread is linked to another pull request now, so nothing was changed.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Watch this pull request' })).toBeNull()
+  })
+
+  const target = (number: number) => ({ host: 'github.com', nameWithOwner: 'acme/garden', number })
+  const OFF: PullRequestWatch = { mode: 'off', state: 'off' }
+  const show = (over: Partial<GitHubApi>) => {
+    const api = { watch: async () => OFF, onWatch: () => () => undefined, ...over } as unknown as GitHubApi
+    const at = (number: number) => <WatchButton api={api} threadId="t1" target={target(number)} onNews={() => undefined} />
+    const { rerender, unmount } = render(at(7))
+    return { turnTo: (number: number) => rerender(at(number)), unmount }
+  }
+
+  it('keeps what was set for one pull request off the next one the page shows', async () => {
+    let wrote: (watch: PullRequestWatch) => void = () => undefined
+    let read: (watch: PullRequestWatch) => void = () => undefined
+    const { turnTo } = show({
+      setWatch: () => new Promise((resolve) => { wrote = resolve }),
+      watch: async (_threadId, { number }) => (number === 7 ? OFF : new Promise((resolve) => { read = resolve })),
+    })
+    fireEvent.click(await bell())
+    fireEvent.click(within(sheet()).getByRole('radio', { name: /Wake the agent/ }))
+    turnTo(8)
+    await act(async () => wrote({ mode: 'wake', state: 'watching' }))
+    expect(screen.queryByRole('button', { name: /^Watch/ })).toBeNull()
+    // Nor is what was asked for the next one taken for old.
+    await act(async () => read({ mode: 'notify', state: 'watching' }))
+    await bell('Watching: tells you when it changes')
+  })
+
+  it('asks ever less often how a check went that it hears nothing of, and not once the sheet is closed', async () => {
+    vi.useFakeTimers()
+    try {
+      const watch = vi.fn(async (): Promise<PullRequestWatch> => { throw new NetError('deadline_exceeded') })
+      watch.mockResolvedValueOnce({ mode: 'notify', state: 'watching', nextCheckAt: new Date(Date.now() + 10_000).toISOString() })
+      show({ watch })
+      const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      await pass(0)
+      fireEvent.click(screen.getByRole('button', { name: /^Watching/ }))
+      const asked = async (ms: number) => { const before = watch.mock.calls.length; await pass(ms); return watch.mock.calls.length - before }
+      expect(await asked(9_000)).toBe(0)
+      expect(await asked(60_000)).toBeLessThanOrEqual(6)
+      expect(await asked(300_000)).toBeLessThanOrEqual(10)
+      expect(await asked(60_000)).toBeGreaterThan(0)
+      fireEvent.click(within(sheet()).getByRole('button', { name: 'Close' }))
+      expect(await asked(300_000)).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reads the page and the watch again when the watch saw something change', async () => {
@@ -182,7 +289,7 @@ describe('the bell of a pull request', () => {
 
   it('says how the watch stands in the desktop’s words', () => {
     const now = Date.parse('2026-12-08T10:00:00Z')
-    const say = (watch: Partial<PullRequestWatch>) => watchLine({ mode: 'notify', state: 'watching', linked: true, ...watch }, now)
+    const say = (watch: Partial<PullRequestWatch>) => watchLine({ mode: 'notify', state: 'watching', ...watch }, now)
     expect(say({ nextCheckAt: '2026-12-08T10:00:40Z' })).toBe('Watching, next check in 40s')
     expect(say({ nextCheckAt: '2026-12-08T09:59:59Z' })).toBe('Watching, checking now')
     expect(say({})).toBe('Watching, checking now')

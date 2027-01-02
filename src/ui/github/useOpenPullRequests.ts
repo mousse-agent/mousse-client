@@ -7,10 +7,15 @@ import { BoundedCache } from '../lib/boundedCache'
 import { PAGE_REFRESH_MS } from './usePage'
 
 interface Held { list: readonly OpenPullRequest[]; at: number }
-const held = new BoundedCache<string, Held>(8, 500, (_key, { list }) => list.length)
+/** `read`: which read it came from, in the order they began. */
+const held = new BoundedCache<string, Held & { read: number }>(8, 500, (_key, { list }) => list.length)
+let begun = 0
+/** Answers to reads begun up to here are not kept: a list was forgotten since. */
+let forgotten = 0
 
 /** Those read from one computer, or all. */
 export function forgetOpenPullRequests(nodeId?: string): void {
+  forgotten = begun
   for (const place of held.keys()) if (nodeId === undefined || place.startsWith(`${nodeId}/`)) held.delete(place)
 }
 
@@ -35,20 +40,23 @@ export function useListsOpen(api: GitHubApi): boolean {
 
 export function useOpenPullRequests(api: GitHubApi, nodeId: string, projectId: string): OpenPullRequests {
   const place = `${nodeId}/${projectId}`
-  const [latest, setLatest] = useState(() => held.get(place))
+  const [latest, setLatest] = useState<Held | undefined>(() => held.get(place))
   const [problem, setProblem] = useState<string>()
   const [busy, setBusy] = useState(false)
-  const reads = useRef(0)
+  /** This list's last read. */
+  const newest = useRef(0)
   const load = useCallback(async (force: boolean) => {
-    const read = ++reads.current
+    const read = ++begun
+    newest.current = read
     try {
-      const next = { list: await api.openPullRequests(projectId, force), at: Date.now() }
-      held.set(place, next)
-      if (read === reads.current) { setLatest(next); setProblem(undefined) }
+      const next = { list: await api.openPullRequests(projectId, force), at: Date.now(), read }
+      // Another place in the app, or one left since, may have read it meanwhile.
+      if (read > forgotten && read > (held.get(place)?.read ?? 0)) held.set(place, next)
+      if (read === newest.current) { setLatest(next); setProblem(undefined) }
     } catch (failure) {
-      if (read === reads.current) setProblem(gitHubMessage(failure, 'Couldn’t read the pull requests.'))
+      if (read === newest.current) setProblem(gitHubMessage(failure, 'Couldn’t read the pull requests.'))
     } finally {
-      if (read === reads.current) setBusy(false)
+      if (read === newest.current) setBusy(false)
     }
   }, [api, place, projectId])
   const readAt = useRef(0)
@@ -57,7 +65,7 @@ export function useOpenPullRequests(api: GitHubApi, nodeId: string, projectId: s
     void load(false)
     const again = () => { if (document.visibilityState === 'visible' && Date.now() - readAt.current >= PAGE_REFRESH_MS) void load(true) }
     document.addEventListener('visibilitychange', again)
-    return () => { reads.current += 1; document.removeEventListener('visibilitychange', again) }
+    return () => { newest.current = 0; document.removeEventListener('visibilitychange', again) }
   }, [load])
-  return { ...latest, ...(problem ? { problem } : {}), busy, refresh: () => { setBusy(true); void load(true) } }
+  return { list: latest?.list, at: latest?.at, ...(problem ? { problem } : {}), busy, refresh: () => { setBusy(true); void load(true) } }
 }

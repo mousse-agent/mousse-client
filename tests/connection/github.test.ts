@@ -110,21 +110,20 @@ describe('a project’s open pull requests', () => {
 describe('a thread’s watch of a pull request', () => {
   const status = (over = {}) => ({ threadId: 't1', mode: 'off', state: 'off', paused: null, nextCheckAt: null, ended: null, ...over })
   const rows = (link: object | null, watch = {}): Record<string, Handler> => ({
-    'routed.pullRequests.watchStatus': () => ({ status: status(watch) }), 'routed.threads.get': () => ({ thread: { id: 't1', pullRequest: link } }), 'routed.pullRequests.detail': () => ({ detail: PULL }),
-    'routed.pullRequests.watch': ({ watch: mode }) => ({ status: status({ mode, state: mode === 'off' ? 'off' : 'watching', nextCheckAt: '2026-12-08T10:01:00Z' }), thread: { pullRequest: identity }, threads: [], version: 3 }),
+    'routed.pullRequests.watchStatus': () => ({ status: status(watch) }), 'routed.threads.get': () => ({ thread: { id: 't1', pullRequest: link } }), 'routed.pullRequests.detail': () => ({ detail: PULL }), 'routed.pullRequests.watch': () => ({}),
   })
 
   it('is the linked one’s: an automation’s own is off to a person, and why it ended is kept', async () => {
     expect(await gitHub(rows(identity, { mode: 'wake', state: 'paused', paused: 'rate-limited', nextCheckAt: '2026-12-08T11:00:00Z' })).api.watch('t1', { ...identity, nameWithOwner: 'O/R' }))
-      .toEqual({ mode: 'wake', state: 'paused', paused: 'rate-limited', nextCheckAt: '2026-12-08T11:00:00Z', linked: true })
-    expect(await gitHub(rows(identity, { mode: 'event', state: 'watching' })).api.watch('t1', identity)).toMatchObject({ mode: 'off', state: 'off', linked: true })
-    expect(await gitHub(rows(identity, { state: 'ended', ended: { reason: 'signed_out', at: '' } })).api.watch('t1', identity)).toEqual({ mode: 'off', state: 'ended', ended: 'signed_out', linked: true })
+      .toEqual({ mode: 'wake', state: 'paused', paused: 'rate-limited', nextCheckAt: '2026-12-08T11:00:00Z' })
+    expect(await gitHub(rows(identity, { mode: 'event', state: 'watching' })).api.watch('t1', identity)).toMatchObject({ mode: 'off', state: 'off' })
+    expect(await gitHub(rows(identity, { state: 'ended', ended: { reason: 'signed_out', at: '' } })).api.watch('t1', identity)).toEqual({ mode: 'off', state: 'ended', ended: 'signed_out' })
   })
 
   it('can be set for one of the thread’s own repository only, where its number alone names it', async () => {
     const other = { ...identity, number: 5 }
-    expect(await gitHub(rows(other, { mode: 'notify', state: 'watching' })).api.watch('t1', identity)).toEqual({ mode: 'off', state: 'off', linked: false, other: 5 })
-    expect(await gitHub(rows(null)).api.watch('t1', identity)).toEqual({ mode: 'off', state: 'off', linked: false })
+    expect(await gitHub(rows(other, { mode: 'notify', state: 'watching' })).api.watch('t1', identity)).toEqual({ mode: 'off', state: 'off', other: 5 })
+    expect(await gitHub(rows(null)).api.watch('t1', identity)).toEqual({ mode: 'off', state: 'off' })
     expect(await gitHub(rows(null)).api.watch('t1', { ...identity, nameWithOwner: 'other/repo' })).toBeUndefined()
     // Linked to the same number elsewhere, the computer would watch that one.
     expect(await gitHub(rows({ ...identity, nameWithOwner: 'other/repo' })).api.watch('t1', identity)).toBeUndefined()
@@ -136,14 +135,69 @@ describe('a thread’s watch of a pull request', () => {
     expect(calls).toEqual([])
   })
 
-  it('is set once, and names the pull request only to link it', async () => {
-    const { api, calls } = gitHub(rows(null))
-    expect(await api.setWatch('t1', identity, 'notify', true)).toEqual({ mode: 'notify', state: 'watching', nextCheckAt: '2026-12-08T10:01:00Z', linked: true })
-    await api.setWatch('t1', identity, 'wake', false)
-    await api.setWatch('t1', identity, 'off', true)
-    expect(calls.map(({ params }) => params)).toEqual([{ threadId: 't1', watch: 'notify', number: 7 }, { threadId: 't1', watch: 'wake' }, { threadId: 't1', watch: 'off' }])
-    expect(new Set(calls.map(({ options }) => options?.idem)).size).toBe(3)
-    expect(calls[0]!.options?.idem).toBeTruthy()
+  /** The computer as it sets a watch: it links by the number alone, and watches what the thread is then linked to. */
+  const computer = (link: typeof identity | null, folder: Handler = ({ number }) => ({ detail: { ...PULL, number, identity: { ...identity, number } } })) => {
+    const at = { link, watched: undefined as string | undefined }
+    const name = () => (at.link ? `${at.link.nameWithOwner}#${at.link.number}` : undefined)
+    const now = () => ({ status: status(at.watched && at.watched === name() ? { mode: 'wake', state: 'watching' } : {}), thread: { id: 't1', pullRequest: at.link } })
+    const made = gitHub({
+      'routed.pullRequests.watchStatus': now, 'routed.threads.get': now, 'routed.pullRequests.detail': folder,
+      'routed.pullRequests.watch': ({ watch, number }) => {
+        if (watch !== 'off' && number !== undefined && at.link?.number !== number) at.link = { ...identity, number: number as number }
+        at.watched = watch === 'off' ? undefined : name()
+        return now()
+      },
+    })
+    return { ...made, at, sent: () => made.calls.filter(({ method }) => method === 'routed.pullRequests.watch') }
+  }
+  const five = { ...identity, number: 5 }
+  const elsewhere = { ...identity, nameWithOwner: 'other/repo' }
+
+  it('is set once, and turned on by the number, which links it where it is not', async () => {
+    const { api, at, sent } = computer(null)
+    expect(await api.setWatch('t1', identity, 'wake')).toEqual({ mode: 'wake', state: 'watching' })
+    expect(at).toEqual({ link: identity, watched: 'o/r#7' })
+    expect(await api.setWatch('t1', identity, 'off')).toEqual({ mode: 'off', state: 'off' })
+    expect(sent().map(({ params }) => params)).toEqual([{ threadId: 't1', watch: 'wake', number: 7 }, { threadId: 't1', watch: 'off' }])
+    expect(sent()[0]!.options?.idem).toBeTruthy()
+    expect(sent()[0]!.options?.idem).not.toBe(sent()[1]!.options?.idem)
+  })
+
+  it('is this one’s also when the thread was linked to another after the bell was read', async () => {
+    const { api, at, sent } = computer(identity)
+    await api.setWatch('t1', identity, 'wake')
+    at.link = five
+    await api.setWatch('t1', identity, 'wake')
+    expect(at).toEqual({ link: identity, watched: 'o/r#7' })
+    // Off acts on the linked one alone, so the other's watch is left as it is.
+    Object.assign(at, { link: five, watched: 'o/r#5' })
+    const before = sent().length
+    expect(await api.setWatch('t1', identity, 'off')).toEqual({ mode: 'off', state: 'off', other: 5 })
+    expect(sent()).toHaveLength(before)
+    expect(at.watched).toBe('o/r#5')
+  })
+
+  it('leaves the same number of another repository alone', async () => {
+    const moved = computer(elsewhere)
+    expect(await moved.api.setWatch('t1', identity, 'wake')).toBeUndefined()
+    expect(await moved.api.setWatch('t1', identity, 'off')).toBeUndefined()
+    const back = computer(identity)
+    expect(await back.api.setWatch('t1', elsewhere, 'wake')).toBeUndefined()
+    expect(await back.api.setWatch('t1', elsewhere, 'off')).toBeUndefined()
+    expect([...moved.sent(), ...back.sent()]).toEqual([])
+  })
+
+  it('of a linked one of another repository goes by the link, also where the folder’s repository can’t be read', async () => {
+    const offGitHub = () => { throw new NetError('pull_request_unavailable', 'Not GitHub.') }
+    for (const folder of [undefined, offGitHub]) {
+      const { api, sent } = computer(elsewhere, folder)
+      expect(await api.setWatch('t1', elsewhere, 'wake')).toEqual({ mode: 'wake', state: 'watching' })
+      expect(sent().map(({ params }) => params)).toEqual([{ threadId: 't1', watch: 'wake' }])
+    }
+    // Not linked, it can't be told whose it is: nothing is set, and why is said.
+    const { api, sent } = computer(five, offGitHub)
+    await expect(api.setWatch('t1', identity, 'wake')).rejects.toThrow('Not GitHub.')
+    expect(sent()).toEqual([])
   })
 
   it('is heard of while the thread is open: news only when something changed', () => {

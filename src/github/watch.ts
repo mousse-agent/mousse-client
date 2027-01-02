@@ -17,8 +17,6 @@ export interface PullRequestWatch {
   /** When GitHub is asked next. */
   nextCheckAt?: string
   ended?: PullRequestWatchEnd
-  /** The thread is linked to this pull request; turning the watch on links it first when it is not. */
-  linked: boolean
   /** The pull request the thread watches in place of this one. */
   other?: number
 }
@@ -36,10 +34,10 @@ export function threadLink(thread: unknown): PullRequestIdentity | undefined {
 /** The computer's status of a thread's watch, for the pull request on screen: `linked` says that it is the watched one. */
 export function watchOf(status: Record<string, unknown>, link: PullRequestIdentity | undefined, linked: boolean): PullRequestWatch {
   const mode = status.mode === 'notify' || status.mode === 'wake' ? status.mode : 'off'
-  if (!linked) return { mode: 'off', state: 'off', linked, ...(mode !== 'off' && link ? { other: link.number } : {}) }
+  if (!linked) return { mode: 'off', state: 'off', ...(mode !== 'off' && link ? { other: link.number } : {}) }
   const ended = status.state === 'ended' && isObject(status.ended) ? (status.ended.reason as PullRequestWatchEnd) : undefined
   return {
-    mode, linked,
+    mode,
     state: ended ? 'ended' : mode === 'off' ? 'off' : status.state === 'paused' ? 'paused' : 'watching',
     ...(status.paused === 'rate-limited' || status.paused === 'signed-out' ? { paused: status.paused } : {}),
     ...(typeof status.nextCheckAt === 'string' ? { nextCheckAt: status.nextCheckAt } : {}),
