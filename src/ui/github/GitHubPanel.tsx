@@ -28,8 +28,11 @@ import { MenuSheet, PhotosContext, type MenuItem } from './parts'
 import { RemarkBody, RemarkMenu } from './Remarks'
 import { Timeline } from './Timeline'
 import { PullRequestRows, ThreadPullRequests } from './ThreadPullRequests'
+import { ProjectPullRequestsSection, type ListedProject } from './ProjectPullRequests'
+import { useListsOpen } from './useOpenPullRequests'
 import { usePage, type PageActions } from './usePage'
 import { ignore, ViewerContext, type Remark, type Viewer } from './viewer'
+import { WatchButton } from './Watch'
 import '../theme/github.css'
 
 /**
@@ -50,6 +53,9 @@ export interface GitHubPanelProps {
   mine?: readonly ThreadPullRequest[]
   /** Shows one of them, over the one that shows. */
   onPullRequest?(picked: LinkedPullRequest): void
+  /** The thread's project, whose open pull requests show where the thread has none, and from a page's menu by `onList`. */
+  project?: ListedProject
+  onList?(): void
   /** The file whose diff shows. */
   file?: string
   /** Shows a file's diff: a step of its own, or in place of the one that shows. */
@@ -65,8 +71,9 @@ export interface GitHubPanelProps {
 
 type Tab = 'overview' | 'files' | 'commits'
 
-export function GitHubPanel({ api, nodeId, threadId, bar, linked, mine, onPullRequest, file, onFile, onBack, onLink, onCantShow, onAsked }: GitHubPanelProps) {
+export function GitHubPanel({ api, nodeId, threadId, bar, linked, mine, onPullRequest, project, onList, file, onFile, onBack, onLink, onCantShow, onAsked }: GitHubPanelProps) {
   const { read, actions } = usePage(api, nodeId, threadId, linked)
+  const lists = useListsOpen(api) && project !== undefined
   // One the computer never showed goes to the browser, once per opening. Where a link can't open without a tap, or the
   // browser didn't take it, the panel says why and offers it.
   const failed = read.state === 'failed'
@@ -78,7 +85,7 @@ export function GitHubPanel({ api, nodeId, threadId, bar, linked, mine, onPullRe
   if (read.state === 'ready' && actions) {
     return (
       <MarkdownWebLinkOpener.Provider value={onLink}>
-        <Page {...{ api, nodeId, threadId, bar, mine, onPullRequest, file, onFile, onBack, onAsked, read, actions }} />
+        <Page {...{ api, nodeId, threadId, bar, mine, onPullRequest, file, onFile, onBack, onAsked, read, actions }} {...(lists && onList ? { project, onList } : {})} />
       </MarkdownWebLinkOpener.Provider>
     )
   }
@@ -89,18 +96,19 @@ export function GitHubPanel({ api, nodeId, threadId, bar, linked, mine, onPullRe
         {read.state === 'loading' ? <div className="m-loading m-loading--late"><Spinner label="Loading the page" /></div> : <>
           <div className="m-files__state" role={failed ? 'alert' : undefined}>
             <GitPullRequest size={28} aria-hidden="true" />
-            <p>{read.state === 'failed' ? read.message : 'This thread’s branch has no pull request.'}</p>
+            <p>{read.state === 'failed' ? read.message : read.state === 'none' ? read.why : ''}</p>
             {linked && <Button icon={<ExternalLink size={16} />} onClick={() => (onCantShow ? onCantShow(linked.url) : void openLink(linked.url))}>Open in browser</Button>}
             {read.state !== 'ready' && <Button variant="ghost" onClick={read.retry}>{read.state === 'none' ? 'Look again' : 'Try again'}</Button>}
           </div>
           {!linked && onPullRequest && mine?.length ? <section className="m-gh-others" aria-label="From this thread"><h2>From this thread</h2><PullRequestRows entries={mine} onPick={onPullRequest} /></section> : null}
+          {lists && onPullRequest && read.state === 'none' && <ProjectPullRequestsSection api={api} nodeId={nodeId} threadId={threadId} project={project} onPick={(picked) => { read.leave(); onPullRequest(picked) }} />}
         </>}
       </div>
     </div>
   )
 }
 
-function Page({ api, nodeId, threadId, bar, mine, onPullRequest, file, onFile, onBack, onAsked, read, actions }: Omit<GitHubPanelProps, 'linked' | 'onCantShow' | 'onLink'> & { read: Extract<ReturnType<typeof usePage>['read'], { state: 'ready' }>; actions: PageActions }) {
+function Page({ api, nodeId, threadId, bar, mine, onPullRequest, project, onList, file, onFile, onBack, onAsked, read, actions }: Omit<GitHubPanelProps, 'linked' | 'onCantShow' | 'onLink'> & { read: Extract<ReturnType<typeof usePage>['read'], { state: 'ready' }>; actions: PageActions }) {
   const { page, newer, stale } = read
   const pull = isIssue(page) ? undefined : page
   const [tab, setTab] = useState<Tab>('overview')
@@ -161,7 +169,7 @@ function Page({ api, nodeId, threadId, bar, mine, onPullRequest, file, onFile, o
       <PhotosContext.Provider value={page.activity?.photos ?? {}}>
         <RemarkPageContext.Provider value={remarks}>
           <div className="m-screen m-panel m-gh" {...(file ? { inert: '' } : {})}>
-            <TopBar leading={bar.leading} title={`#${page.number}`} subtitle={page.identity.nameWithOwner} trailing={<><IconButton label="More" onClick={() => setSheet('menu')}><MoreVertical size={20} /></IconButton>{bar.trailing}</>} />
+            <TopBar leading={bar.leading} title={`#${page.number}`} subtitle={page.identity.nameWithOwner} trailing={<>{pull?.state === 'open' && <WatchButton api={api} threadId={threadId} target={actions.target} onNews={refresh} />}<IconButton label="More" onClick={() => setSheet('menu')}><MoreVertical size={20} /></IconButton>{bar.trailing}</>} />
             <div className="m-gh-scroll" data-overscroll="">
               {mine && onPullRequest && <ThreadPullRequests entries={pull ? asShown(mine, pull) : mine} shown={{ ...page.identity, number: page.number }} onOpen={onPullRequest} />}
               <Head page={page} onPick={setPicker} />
@@ -199,7 +207,7 @@ function Page({ api, nodeId, threadId, bar, mine, onPullRequest, file, onFile, o
           <PickerSheet picker={picker} page={page} api={api} threadId={threadId} actions={actions} onClose={() => setPicker(undefined)} />
           <ComposeSheet writing={writing} pageKey={actions.key} onClose={() => setWriting(undefined)} />
           <RemarkMenu of={remark} onClose={() => setRemark(undefined)} />
-          <PageMenu open={sheet === 'menu'} viewer={viewer} onEdit={() => setSheet('edit')} onClose={close} />
+          <PageMenu open={sheet === 'menu'} viewer={viewer} onEdit={() => setSheet('edit')} {...(project && onList ? { list: { name: project.name, show: onList } } : {})} onClose={close} />
           <EditSheet open={sheet === 'edit'} viewer={viewer} onClose={close} />
           {pull && <ReviewSheet open={sheet === 'review'} page={pull} actions={actions} onClose={close} onOpenFile={openFile} />}
           {pull && <MergeSheet open={sheet === 'merge'} page={pull} api={api} threadId={threadId} actions={actions} onClose={close} />}
@@ -213,7 +221,7 @@ function copy(text: string, what: string): void {
   void copyText(text).then((ok) => showToast(ok ? { message: `${what} copied`, tone: 'success' } : { message: 'It could not be copied', tone: 'error' }))
 }
 
-function PageMenu({ open, viewer: { page, actions, ask }, onEdit, onClose }: { open: boolean; viewer: Viewer; onEdit(): void; onClose(): void }) {
+function PageMenu({ open, viewer: { page, actions, ask }, list, onEdit, onClose }: { open: boolean; viewer: Viewer; list?: { name: string; show(): void }; onEdit(): void; onClose(): void }) {
   const pull = isIssue(page) ? undefined : page
   const activity = page.activity
   const may = activity !== undefined && (activity.canWrite || activity.viewer.toLowerCase() === page.author.toLowerCase())
@@ -223,6 +231,7 @@ function PageMenu({ open, viewer: { page, actions, ask }, onEdit, onClose }: { o
   const items: MenuItem[] = [
     { icon: RefreshCw, label: 'Refresh', onPick: actions.refresh },
     ...(count > 1 ? [{ icon: Wrench, label: `Fix all ${count} open things in this thread`, onPick: () => void ask({ type: 'open' }) }] : []),
+    ...(list ? [{ icon: GitPullRequest, label: 'All open pull requests', detail: list.name, onPick: list.show }] : []),
     { icon: ExternalLink, label: 'Open on GitHub', onPick: () => void openLink(page.url) },
     { icon: Link2, label: 'Copy link', onPick: () => copy(page.url, 'Link') },
     ...(pull ? [

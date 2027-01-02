@@ -575,6 +575,9 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   // `/clear`: a line where the agent's memory of the thread starts anew.
   if (message.kind === 'context_cleared') return { ...base, role: 'system', kind: 'message', text: message.content, status: 'done' }
 
+  // What changed on the pull request the thread watches, in the words for a person.
+  if (message.role === 'system' && typeof message.noticeLine === 'string' && message.noticeLine) return { ...base, role: 'system', kind: 'message', text: message.noticeLine, status: 'done', meanwhile: true }
+
   // Mousse's other lines are kept for agents (thread_read) and not shown, as on the desktop (mousseToUI.ts and
   // OrchestratorService.addSystemMessage): "Created thread «…» in project …", "Changed by an agent in thread «…»". The
   // agent's own reply names what it did. A line with an error, or the names of secrets the person shared, still shows.

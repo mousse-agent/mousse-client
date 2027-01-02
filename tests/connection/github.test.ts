@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
-import { isIssue, SessionGitHub } from '../../src/connection/github'
+import { gitHubMessage, isIssue, SessionGitHub } from '../../src/connection/github'
+import { VIEW_LIVE } from '../../src/connection/liveViews'
 import type { RpcOptions } from '../../src/net/session'
 
 type Handler = (params: Record<string, unknown>) => unknown
 
-function gitHub(handlers: Record<string, Handler>) {
+function gitHub(handlers: Record<string, Handler>, offered = true) {
   const calls: Array<{ method: string; params: Record<string, unknown>; options?: RpcOptions }> = []
   const rpc = vi.fn(async (method: string, params: Record<string, unknown>, options?: RpcOptions) => {
     calls.push({ method, params, ...(options ? { options } : {}) })
@@ -14,7 +15,9 @@ function gitHub(handlers: Record<string, Handler>) {
     if (!handler) throw new NetError('forbidden')
     return handler(params)
   })
-  return { api: new SessionGitHub({ rpc }), calls }
+  let hear: (note: { type: string; data?: unknown }) => void = () => undefined
+  const api = new SessionGitHub({ rpc, routedVersion: async (method) => (offered && `routed.${method}` in handlers ? 1 : 0) }, (_threadId, listener) => { hear = listener as typeof hear; return () => undefined })
+  return { api, calls, hear: (type: string, data?: unknown) => hear({ type, data }) }
 }
 
 const identity = { host: 'github.com', nameWithOwner: 'o/r', number: 7 }
@@ -69,5 +72,88 @@ describe('pull requests and issues of a thread', () => {
     await expect(api.read('t1', identity)).rejects.toMatchObject({ code: 'bad_request' })
     await expect(api.find('t1')).rejects.toMatchObject({ code: 'bad_request' })
     await expect(api.files('t1', identity)).rejects.toMatchObject({ code: 'bad_request' })
+  })
+})
+
+describe('a project’s open pull requests', () => {
+  const item = (number: number, over = {}) => ({ number, title: `Change ${number}`, url: `https://github.com/acme/garden/pull/${number}`, isDraft: false, author: 'noor', headRefName: `b${number}`, isCrossRepository: false, updatedAt: '2026-12-08T10:00:00Z', ...over })
+
+  it('are read by the project, the newest hundred', async () => {
+    const { api, calls } = gitHub({ 'routed.pullRequests.list': () => ({ pullRequests: [item(7, { isDraft: true }), { number: 'x' }, item(5)] }) })
+    expect(await api.listsOpen()).toBe(true)
+    expect(await api.openPullRequests('p1')).toEqual([
+      { number: 7, url: 'https://github.com/acme/garden/pull/7', nameWithOwner: 'acme/garden', title: 'Change 7', state: 'open', isDraft: true, author: 'noor', headRefName: 'b7', updatedAt: '2026-12-08T10:00:00Z' },
+      expect.objectContaining({ number: 5 }),
+    ])
+    await api.openPullRequests('p1', true)
+    expect(calls.map(({ params }) => params)).toEqual([{ projectId: 'p1', limit: 100 }, { projectId: 'p1', limit: 100, force: true }])
+  })
+
+  it('are not offered by an older computer', async () => {
+    expect(await gitHub({}).api.listsOpen()).toBe(false)
+  })
+
+  it('say what to do on the computer when it can’t read GitHub, and its own words for anything else', () => {
+    const said = (message: string, details?: Record<string, unknown>) => gitHubMessage(new NetError('pull_request_unavailable', message, details ? { details } : {}), 'Nothing.')
+    expect(said('gh: log in', { reason: 'unauthenticated' })).toBe('GitHub isn’t signed in on this computer. Run gh auth login in a terminal there, then try again.')
+    expect(said('spawn gh ENOENT', { reason: 'gh-missing' })).toMatch(/^GitHub CLI isn’t installed on this computer\./)
+    expect(said('Not GitHub.', { reason: 'not-github' })).toBe('This project’s repository isn’t on GitHub.')
+    expect(said('fatal: not a git repository (or any of the parent directories): .git', { reason: 'error' })).toBe('This project has no Git repository.')
+    expect(said('no git remotes found', { reason: 'error' })).toBe('This project isn’t on GitHub yet.')
+    expect(said('Limit.', { reason: 'rate-limited', resetAt: new Date(Date.now() + 600_000).toISOString() })).toMatch(/^GitHub’s request limit is used up\. Try again after /)
+    expect(said('GitHub did not answer in time.', { reason: 'error' })).toBe('GitHub did not answer in time.')
+    expect(gitHubMessage(new NetError('deadline_exceeded'), 'Nothing.')).toBe('The computer didn’t answer.')
+    expect(gitHubMessage(new Error('x'), 'Nothing.')).toBe('Nothing.')
+  })
+})
+
+describe('a thread’s watch of a pull request', () => {
+  const status = (over = {}) => ({ threadId: 't1', mode: 'off', state: 'off', paused: null, nextCheckAt: null, ended: null, ...over })
+  const rows = (link: object | null, watch = {}): Record<string, Handler> => ({
+    'routed.pullRequests.watchStatus': () => ({ status: status(watch) }), 'routed.threads.get': () => ({ thread: { id: 't1', pullRequest: link } }), 'routed.pullRequests.detail': () => ({ detail: PULL }),
+    'routed.pullRequests.watch': ({ watch: mode }) => ({ status: status({ mode, state: mode === 'off' ? 'off' : 'watching', nextCheckAt: '2026-12-08T10:01:00Z' }), thread: { pullRequest: identity }, threads: [], version: 3 }),
+  })
+
+  it('is the linked one’s: an automation’s own is off to a person, and why it ended is kept', async () => {
+    expect(await gitHub(rows(identity, { mode: 'wake', state: 'paused', paused: 'rate-limited', nextCheckAt: '2026-12-08T11:00:00Z' })).api.watch('t1', { ...identity, nameWithOwner: 'O/R' }))
+      .toEqual({ mode: 'wake', state: 'paused', paused: 'rate-limited', nextCheckAt: '2026-12-08T11:00:00Z', linked: true })
+    expect(await gitHub(rows(identity, { mode: 'event', state: 'watching' })).api.watch('t1', identity)).toMatchObject({ mode: 'off', state: 'off', linked: true })
+    expect(await gitHub(rows(identity, { state: 'ended', ended: { reason: 'signed_out', at: '' } })).api.watch('t1', identity)).toEqual({ mode: 'off', state: 'ended', ended: 'signed_out', linked: true })
+  })
+
+  it('can be set for one of the thread’s own repository only, where its number alone names it', async () => {
+    const other = { ...identity, number: 5 }
+    expect(await gitHub(rows(other, { mode: 'notify', state: 'watching' })).api.watch('t1', identity)).toEqual({ mode: 'off', state: 'off', linked: false, other: 5 })
+    expect(await gitHub(rows(null)).api.watch('t1', identity)).toEqual({ mode: 'off', state: 'off', linked: false })
+    expect(await gitHub(rows(null)).api.watch('t1', { ...identity, nameWithOwner: 'other/repo' })).toBeUndefined()
+    // Linked to the same number elsewhere, the computer would watch that one.
+    expect(await gitHub(rows({ ...identity, nameWithOwner: 'other/repo' })).api.watch('t1', identity)).toBeUndefined()
+  })
+
+  it('is not there on an older computer, and nothing is asked of it', async () => {
+    const { api, calls } = gitHub(rows(identity), false)
+    expect(await api.watch('t1', identity)).toBeUndefined()
+    expect(calls).toEqual([])
+  })
+
+  it('is set once, and names the pull request only to link it', async () => {
+    const { api, calls } = gitHub(rows(null))
+    expect(await api.setWatch('t1', identity, 'notify', true)).toEqual({ mode: 'notify', state: 'watching', nextCheckAt: '2026-12-08T10:01:00Z', linked: true })
+    await api.setWatch('t1', identity, 'wake', false)
+    await api.setWatch('t1', identity, 'off', true)
+    expect(calls.map(({ params }) => params)).toEqual([{ threadId: 't1', watch: 'notify', number: 7 }, { threadId: 't1', watch: 'wake' }, { threadId: 't1', watch: 'off' }])
+    expect(new Set(calls.map(({ options }) => options?.idem)).size).toBe(3)
+    expect(calls[0]!.options?.idem).toBeTruthy()
+  })
+
+  it('is heard of while the thread is open: news only when something changed', () => {
+    const { api, hear } = gitHub({})
+    const heard: boolean[] = []
+    api.onWatch('t1', (news) => heard.push(news))
+    hear(VIEW_LIVE)
+    hear('pullRequests.updated', { threadId: 't1', number: 7, changes: [] })
+    hear('pullRequests.updated', { threadId: 't1', number: 7, changes: ['comment'] })
+    hear('thread.changed')
+    expect(heard).toEqual([false, false, true])
   })
 })

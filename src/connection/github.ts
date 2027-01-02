@@ -1,15 +1,31 @@
 // A pull request or issue of a thread, read and changed by the thread's computer with its GitHub login: routed rows of the
 // desktop (mousse/src/shared/bridge/routed.ts) that take the thread. The computer refuses one the thread does not link
-// and its folder's repository does not have, so this phone reaches nothing else through that login.
+// and its folder's repository does not have, so this phone reaches nothing else through that login. The open pull requests
+// of a project are read by the project. All of it needs Full on the computer: one that lets this phone only read refuses it.
 import { NetError } from '../net/errors'
 import type { SessionLink } from '../net/session'
 import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices } from '../github/changes'
 import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../github/files'
 import type { IssueDetail } from '../github/issues'
+import { readProblem } from '../github/panelLogic'
+import { openPullRequestsOf, type OpenPullRequest } from '../github/threadPullRequests'
 import type { GitPullRequestLookup, PullRequestCheckLog, PullRequestDetail, PullRequestIdentity, PullRequestMergeMethod } from '../github/types'
+import { threadLink, watchOf, type PullRequestWatch, type PullRequestWatchMode } from '../github/watch'
+import type { ThreadNotes } from './backgroundWork'
+import { VIEW_LIVE } from './liveViews'
+import { panelMessage } from './threadPanels'
 import { routedRead } from './workspaceFiles'
 
-type Link = Pick<SessionLink, 'rpc'>
+type Link = Pick<SessionLink, 'rpc' | 'routedVersion'>
+
+/** What to say when a read of GitHub failed: why, with what to do about it on the computer where that is known. */
+export function gitHubMessage(error: unknown, fallback: string): string {
+  const known = error instanceof NetError ? readProblem({ reason: error.details?.reason, message: error.message, resetAt: error.details?.resetAt }) : undefined
+  return known ?? panelMessage(error, fallback)
+}
+
+/** The most open pull requests asked for: one request to GitHub. */
+export const OPEN_PULL_REQUESTS = 100
 
 /** A page of GitHub: its numbers are of one row, for pull requests and issues together. */
 export interface GitHubTarget extends PullRequestIdentity {
@@ -41,6 +57,16 @@ export interface GitHubApi {
   files(threadId: string, target: GitHubTarget, options?: { commit?: string; force?: boolean }): Promise<PullRequestFiles>
   file(threadId: string, target: GitHubTarget, file: { headSha: string; path: string; commit?: string }): Promise<PullRequestFileContent>
   commits(threadId: string, target: GitHubTarget, before?: string): Promise<PullRequestCommits>
+  /** Whether this computer lists a project's open pull requests for a phone. */
+  listsOpen(): Promise<boolean>
+  /** The project's open pull requests, the one that changed last first: the newest `OPEN_PULL_REQUESTS` of them. */
+  openPullRequests(projectId: string, force?: boolean): Promise<OpenPullRequest[]>
+  /** The thread's watch for this pull request; undefined where there is none to set: an older computer, or one of another repository. */
+  watch(threadId: string, target: GitHubTarget): Promise<PullRequestWatch | undefined>
+  /** `link`: the thread is not linked to it yet, so the computer does that first (never one of another repository, see `watch`). */
+  setWatch(threadId: string, target: GitHubTarget, mode: PullRequestWatchMode, link: boolean): Promise<PullRequestWatch>
+  /** Hears when the thread's watch may stand otherwise, while the thread is open; `news`: it saw something change on GitHub. */
+  onWatch(threadId: string, listener: (news: boolean) => void): () => void
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -62,7 +88,7 @@ const same = (a: PullRequestIdentity, b: PullRequestIdentity) =>
 const named = ({ host, nameWithOwner, number }: GitHubTarget) => ({ host, nameWithOwner, number })
 
 export class SessionGitHub implements GitHubApi {
-  constructor(private readonly link: Link) {}
+  constructor(private readonly link: Link, private readonly notes?: ThreadNotes) {}
 
   async find(threadId: string, force = false): Promise<GitPullRequestLookup> {
     const result = await routedRead(this.link, 'pullRequests.get', { threadId, ...(force ? { force } : {}) })
@@ -100,13 +126,18 @@ export class SessionGitHub implements GitHubApi {
     return part(await routedRead(this.link, 'pullRequests.change', params, { idem: crypto.randomUUID() }), 'changed', () => true)
   }
 
-  async mergeMethod(threadId: string, target: GitHubTarget): Promise<PullRequestMergeMethod | null | undefined> {
-    // A merge names only the number, so the one it would merge is read first.
+  /** Whether it is of the repository of the thread's folder, where a call can name it by its number alone. */
+  private async isOwn(threadId: string, target: GitHubTarget): Promise<boolean> {
     const own = await this.own(threadId, target.number).catch((error: unknown) => {
       if (error instanceof NetError && error.code === 'pull_request_not_found') return undefined
       throw error
     })
-    if (!own || !same(own.identity, target)) return undefined
+    return own !== undefined && same(own.identity, target)
+  }
+
+  async mergeMethod(threadId: string, target: GitHubTarget): Promise<PullRequestMergeMethod | null | undefined> {
+    // A merge names only the number, so the one it would merge is read first.
+    if (!await this.isOwn(threadId, target)) return undefined
     const { method } = await routedRead(this.link, 'pullRequests.mergeMethod', { threadId })
     return method === 'merge' || method === 'squash' || method === 'rebase' ? method : null
   }
@@ -132,5 +163,46 @@ export class SessionGitHub implements GitHubApi {
 
   async commits(threadId: string, target: GitHubTarget, before?: string): Promise<PullRequestCommits> {
     return part(await routedRead(this.link, 'pullRequests.commits', { threadId, ...named(target), ...(before ? { before } : {}) }), 'commits', (value) => Array.isArray(value.commits))
+  }
+
+  private async offers(...rows: string[]): Promise<boolean> {
+    const versions = await Promise.all(rows.map((row) => this.link.routedVersion?.(row) ?? 0))
+    return versions.every((version) => version >= 1)
+  }
+
+  listsOpen(): Promise<boolean> {
+    return this.offers('pullRequests.list')
+  }
+
+  async openPullRequests(projectId: string, force = false): Promise<OpenPullRequest[]> {
+    const { pullRequests } = await routedRead(this.link, 'pullRequests.list', { projectId, limit: OPEN_PULL_REQUESTS, ...(force ? { force } : {}) })
+    if (!Array.isArray(pullRequests)) throw new NetError('bad_request', 'The computer sent an unexpected answer about the pull requests.')
+    return openPullRequestsOf(pullRequests)
+  }
+
+  async watch(threadId: string, target: GitHubTarget): Promise<PullRequestWatch | undefined> {
+    if (!await this.offers('pullRequests.watch', 'pullRequests.watchStatus')) return undefined
+    // The status does not name the pull request: it is the one the thread is linked to.
+    const [status, { thread }] = await Promise.all([routedRead(this.link, 'pullRequests.watchStatus', { threadId }), routedRead(this.link, 'threads.get', { threadId })])
+    const link = threadLink(thread)
+    const linked = link !== undefined && same(link, target)
+    // Another one is linked by its number alone, in the repository of the thread's folder. Linked to the same number
+    // elsewhere, the computer would take that one for it.
+    if (!linked && (link?.number === target.number || !await this.isOwn(threadId, target))) return undefined
+    return watchOf(part(status, 'status', (value) => typeof value.mode === 'string'), link, linked)
+  }
+
+  async setWatch(threadId: string, target: GitHubTarget, mode: PullRequestWatchMode, link: boolean): Promise<PullRequestWatch> {
+    const params = { threadId, watch: mode, ...(link && mode !== 'off' ? { number: target.number } : {}) }
+    const answer = await routedRead(this.link, 'pullRequests.watch', params, { idem: crypto.randomUUID() })
+    const now = threadLink(answer.thread)
+    return watchOf(part(answer, 'status', (value) => typeof value.mode === 'string'), now, now !== undefined && same(now, target))
+  }
+
+  onWatch(threadId: string, listener: (news: boolean) => void): () => void {
+    return this.notes?.(threadId, ({ type, data }) => {
+      if (type === VIEW_LIVE) listener(false)
+      else if (type === 'pullRequests.updated') listener(isObject(data) && Array.isArray(data.changes) && data.changes.length > 0)
+    }) ?? (() => undefined)
   }
 }

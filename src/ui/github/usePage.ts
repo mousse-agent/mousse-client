@@ -2,13 +2,13 @@
 // change shows at once and goes back when it was refused. The code stays the one that was opened until the person asks for
 // newer commits, so nothing is merged or reviewed that was not on screen.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { isIssue, type GitHubApi, type GitHubPage, type GitHubTarget } from '../../connection/github'
+import { gitHubMessage, isIssue, type GitHubApi, type GitHubPage, type GitHubTarget } from '../../connection/github'
 import { panelMessage } from '../../connection/threadPanels'
 import { headMoved, withShownHead } from '../../github/activityLogic'
 import type { PullRequestChange, PullRequestChanged } from '../../github/changes'
 import { withPullRequestAnswer, withPullRequestChange } from '../../github/headerLogic'
 import type { IssueLabel } from '../../github/issues'
-import { retryAfterLine } from '../../github/panelLogic'
+import { readProblem } from '../../github/panelLogic'
 import type { PullRequestDetail } from '../../github/types'
 import { BoundedCache } from '../lib/boundedCache'
 import { showToast } from '../toast/toastStore'
@@ -20,15 +20,19 @@ interface Held { page: GitHubPage; at: number }
 /** The last pages, so one opened again shows at once and is then read again. */
 const held = new BoundedCache<string, Held>(12, 4_000_000, (_key, { page }) => page.body.length + page.comments.reduce((sum, comment) => sum + comment.body.length, 2_000))
 
+/** A thread without one that was left for a pull request listed in its place: on the way back the list shows at once. */
+let left: { place: string; why: string } | undefined
+
 /** Those read from one computer, or all. */
 export function forgetPages(nodeId?: string): void {
   for (const place of held.keys()) if (nodeId === undefined || place.startsWith(`${nodeId}/`)) held.delete(place)
+  if (nodeId === undefined || left?.place.startsWith(`${nodeId}/`)) left = undefined
 }
 
 export type PageRead =
   | { state: 'loading' }
-  /** The thread's branch has no pull request. */
-  | { state: 'none'; retry(): void }
+  /** The thread's branch has no pull request, or there is no branch: `why`. `leave`: before one listed here opens over it. */
+  | { state: 'none'; why: string; retry(): void; leave(): void }
   | { state: 'failed'; message: string; retry(): void }
   | {
       state: 'ready'
@@ -60,7 +64,7 @@ export function usePage(api: GitHubApi, nodeId: string, threadId: string, linked
   const place = `${nodeId}/${threadId}/${host && nameWithOwner && number ? keyOf({ host, nameWithOwner, number }) : 'own'}`
   const [latest, setLatest] = useState<Held | undefined>(() => held.get(place))
   const [opened, setOpened] = useState<PullRequestDetail | undefined>(() => { const first = held.get(place)?.page; return first && !isIssue(first) ? first : undefined })
-  const [none, setNone] = useState(false)
+  const [none, setNone] = useState(() => (left?.place === place ? left.why : undefined))
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState<ReadonlyArray<{ id: number; change: PullRequestChange; labels?: readonly IssueLabel[] }>>([])
   const live = useRef(true)
@@ -73,7 +77,7 @@ export function usePage(api: GitHubApi, nodeId: string, threadId: string, linked
     held.set(place, next)
     if (!live.current) return
     setLatest(next)
-    setNone(false)
+    setNone(undefined)
     setError(undefined)
     if (!isIssue(page)) setOpened((shown) => (headMoved(shown ?? null, page) ? shown : page))
   }, [place])
@@ -82,25 +86,30 @@ export function usePage(api: GitHubApi, nodeId: string, threadId: string, linked
     const at = epoch.current
     try {
       let page: GitHubPage | undefined
+      let why = 'This thread’s branch has no pull request.'
       if (host && nameWithOwner && number) page = await api.read(threadId, { host, nameWithOwner, number, ...(kind ? { kind } : {}) }, force)
       else {
         const lookup = await api.find(threadId, force)
-        if (lookup.state === 'unavailable') throw new Error(lookup.reason === 'rate-limited' ? `${lookup.message} ${retryAfterLine(lookup.resetAt)}` : lookup.message)
+        if (lookup.state === 'unavailable') {
+          if (lookup.reason !== 'no-branch') throw new Error(readProblem(lookup) ?? lookup.message)
+          why = lookup.message
+        }
         if (lookup.state === 'found') page = await api.own(threadId, lookup.pullRequest.number, force)
       }
       if (at !== epoch.current) return
       if (page) take(page)
-      else if (live.current) setNone(true)
+      else if (live.current) { setNone(why); setError(undefined) }
     } catch (failure) {
-      if (live.current && at === epoch.current) setError(failure instanceof Error && failure.name !== 'NetError' ? failure.message : panelMessage(failure, 'Couldn’t read this page.'))
+      if (live.current && at === epoch.current) setError(failure instanceof Error && failure.name !== 'NetError' ? failure.message : gitHubMessage(failure, 'Couldn’t read this page.'))
     }
-  }, [api, threadId, host, nameWithOwner, number, kind, take])
+  }, [api, threadId, place, host, nameWithOwner, number, kind, take])
 
   useEffect(() => {
     live.current = true
+    if (left?.place === place) left = undefined
     void load(false)
     return () => { live.current = false }
-  }, [load])
+  }, [load, place])
 
   const page = latest?.page
   const running = page !== undefined && !isIssue(page) && page.state === 'open' && page.checkCounts.pending > page.checkCounts.waiting
@@ -139,8 +148,8 @@ export function usePage(api: GitHubApi, nodeId: string, threadId: string, linked
     }
   }, [api, threadId, page, place, load])
 
-  const retry = () => { setError(undefined); setNone(false); void load(true) }
-  if (!page) return { read: error ? { state: 'failed', message: error, retry } : none ? { state: 'none', retry } : { state: 'loading' } }
+  const retry = () => { setError(undefined); setNone(undefined); void load(true) }
+  if (!page) return { read: error ? { state: 'failed', message: error, retry } : none ? { state: 'none', why: none, retry, leave: () => { left = { place, why: none } } } : { state: 'loading' } }
   const moved = !isIssue(page) && opened !== undefined && headMoved(opened, page)
   const shown = moved ? withShownHead(opened, page) : page
   const target = targetOf(page)

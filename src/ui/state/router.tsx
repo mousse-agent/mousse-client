@@ -29,9 +29,9 @@ export type Route =
    * A thread on its computer, with its page open over it at `panel`. In Files, `path` is the folder shown ('' or
    * absent for the thread's own) and `file` the file; each step into a folder or file is a route of its own. In Pull
    * request, `pullRequest` is one a link in the thread names, else the panel shows the thread's own, and `file` the file
-   * whose diff shows.
+   * whose diff shows; with `list` it shows the open ones of the thread's project.
    */
-  | { name: 'thread'; nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest }
+  | { name: 'thread'; nodeId: string; threadId: string; panel?: ThreadPanelView; path?: string; file?: string; pullRequest?: LinkedPullRequest; list?: boolean }
   /** A bot's chat on its computer, with its page open over it at `panel` (BotPage.tsx). */
   | { name: 'bot'; nodeId: string; botId: string; panel?: BotPanel }
   /** A new thread; the computer and project start as given, or as last used. */

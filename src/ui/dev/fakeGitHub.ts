@@ -9,7 +9,8 @@ import { withPullRequestAnswer } from '../../github/headerLogic'
 import type { IssueDetail, IssueLabel } from '../../github/issues'
 import type { PageActivity, RemarkCode, RemarkThread } from '../../github/remarks'
 import type { GitPullRequestLookup, PullRequestCheck, PullRequestCheckLog, PullRequestComment, PullRequestDetail, PullRequestMergeMethod, PullRequestReview } from '../../github/types'
-import type { ThreadPullRequest } from '../../github/threadPullRequests'
+import { openPullRequestsOf, type OpenPullRequest, type ThreadPullRequest } from '../../github/threadPullRequests'
+import type { PullRequestWatch, PullRequestWatchMode } from '../../github/watch'
 import { diffLines } from '../lib/lineDiff'
 
 const REPOSITORY = 'mousse-agent/mousse-client'
@@ -226,6 +227,24 @@ export function fakeThreadPullRequests(threadId: string): ThreadPullRequest[] | 
   }
 }
 
+/** Where the demo projects are on GitHub. */
+const REPOSITORIES: Record<string, string> = { 'p-client': REPOSITORY, 'p-mousse': 'mousse-agent/mousse', 'p-site': 'mousse-agent/website' }
+
+/** Open ones no demo thread made, newest change first: the project's list has them too. */
+const OTHERS: ReadonlyArray<[repository: string, number: number, title: string, author: string, branch: string, minutes: number, isDraft?: boolean]> = [
+  [REPOSITORY, 423, 'Keep the reading place when a thread is opened again', 'priya-nair', 'keep-reading-place', 48],
+  [REPOSITORY, 421, 'Update the icon set to 1.24', 'update-helper[bot]', 'deps/icon-set-1.24', 3 * HOUR],
+  [REPOSITORY, 420, 'A quieter haptic on long press', 'jun-park', 'quiet-haptic', 5 * HOUR],
+  [REPOSITORY, 419, 'Try a two-pane layout on tablets and on phones held sideways', 'amara-diallo', 'two-panes', 9 * HOUR, true],
+  [REPOSITORY, 417, 'Show when a computer was last seen', 'noah-lindqvist', 'last-seen', DAY],
+  [REPOSITORY, 416, 'Read the changelog without a connection', VIEWER, 'offline-changelog', 2 * DAY],
+  [REPOSITORY, 411, 'Fewer redraws while a reply streams', 'tomas-berg', 'stream-redraws', 4 * DAY],
+  [REPOSITORY, 405, 'Larger text in the message box', 'sofia-ricci', 'box-text-size', 9 * DAY],
+  [REPOSITORY, 396, 'Spanish words for the settings pages', 'marek-novak', 'settings-es', 31 * DAY, true],
+  ['mousse-agent/mousse', 2957, 'Say why a build was skipped', 'kofi-mensah', 'skipped-builds', 70],
+  ['mousse-agent/mousse', 2944, 'Sort the model list by what was used last', 'yuki-tanaka', 'models-by-use', 2 * DAY],
+]
+
 /** The page of one that a demo thread lists: short, and written by the viewer. */
 function listedPage({ number, url, nameWithOwner, title = '', state = 'open', isDraft, checkCounts }: ThreadPullRequest): PullRequestDetail {
   const counts = checkCounts!
@@ -272,6 +291,18 @@ const LOG = [
 /** A switch of the demo's address (demoRoutes.ts); off in tests. */
 const demoFlag = (name: string) => typeof location !== 'undefined' && new URLSearchParams(location.search).has(name)
 
+/** `?prFails=…`: why this computer can't read GitHub, in its words. */
+function demoProblem(): { reason: 'unauthenticated' | 'gh-missing' | 'not-github' | 'rate-limited' | 'error'; message: string; resetAt?: string } | undefined {
+  switch (typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('prFails')) {
+    case 'signedOut': return { reason: 'unauthenticated', message: 'GitHub CLI is not signed in.' }
+    case 'noCli': return { reason: 'gh-missing', message: 'GitHub CLI is not installed.' }
+    case 'noRepository': return { reason: 'error', message: 'fatal: not a git repository (or any of the parent directories): .git' }
+    case 'limit': return { reason: 'rate-limited', message: 'GitHub’s request limit is used up.', resetAt: ago(-25) }
+    case 'noAnswer': return { reason: 'error', message: 'GitHub did not answer in time.' }
+    default: return undefined
+  }
+}
+
 /** `?prReady`: everything passed and nothing is asked. */
 function ready(page: PullRequestDetail): PullRequestDetail {
   const checkRuns = CHECKS.map((entry) => (entry.state === 'skipped' ? entry : check(entry.name, 'passing')))
@@ -294,6 +325,16 @@ export class FakeGitHub implements GitHubApi {
   private sent = 0
   /** The pull requests the other threads opened (fakeThreadGit.ts). */
   private readonly opened = new Map<string, PullRequestDetail>()
+  /** The open ones no thread made. */
+  private readonly others: PullRequestDetail[] = OTHERS.map(([nameWithOwner, number, title, author, headRefName, minutes, isDraft]) => ({
+    ...listedPage({ number, url: `https://${HOST}/${nameWithOwner}/pull/${number}`, nameWithOwner, title, state: 'open', ...(isDraft ? { isDraft } : {}), checkCounts: { passed: 4, failed: 0, pending: 0, waiting: 0, total: 4 } }),
+    author, headRefName, updatedAt: ago(minutes),
+  }))
+  /** What each thread is linked to and how it is watched: one a thread made is linked from the start. */
+  private readonly watches = new Map<string, { number?: number; mode: PullRequestWatchMode; nextAt: number }>([['t-redesign', 412], ['t-relay', 2950], ['t-voices', 2938]].map(([id, number]) => [id as string, { number: number as number, mode: 'off', nextAt: 0 }]))
+  private readonly watchers = new Set<{ threadId: string; listener: (news: boolean) => void }>()
+  /** Writes the line of a watch that tells the thread (fakeConnection.ts). */
+  tell?: (threadId: string, line: string) => void
 
   constructor(private readonly latencyMs = 0) {}
 
@@ -323,19 +364,21 @@ export class FakeGitHub implements GitHubApi {
 
   /** As the thread's computer: only what the thread links, or its own repository has. */
   private page(threadId: string, { host, nameWithOwner, number }: GitHubTarget): GitHubPage {
-    const pages = [...(threadId === 't-redesign' ? this.pages : [...this.opened].flatMap(([thread, page]) => (thread === threadId ? [page] : []))), ...(this.listed.get(threadId) ?? [])]
+    const pages = [...(threadId === 't-redesign' ? this.pages : [...this.opened].flatMap(([thread, page]) => (thread === threadId ? [page] : []))), ...(this.listed.get(threadId) ?? []), ...this.others]
     const page = host === HOST ? pages.find((entry) => entry.number === number && entry.identity.nameWithOwner === nameWithOwner.toLowerCase()) : undefined
     if (!page) throw new NetError('pull_request_not_linked', 'No message of that thread links this pull request.')
     return page
   }
 
   private put(threadId: string, page: GitHubPage, next: GitHubPage): void {
-    for (const pages of [this.pages, this.listed.get(threadId) ?? []] as GitHubPage[][]) if (pages.includes(page)) pages[pages.indexOf(page)] = next
+    for (const pages of [this.pages, this.listed.get(threadId) ?? [], this.others] as GitHubPage[][]) if (pages.includes(page)) pages[pages.indexOf(page)] = next
     if (this.opened.get(threadId) === page) this.opened.set(threadId, next as PullRequestDetail)
   }
 
   find(threadId: string): Promise<GitPullRequestLookup> {
     return this.answer('find', threadId, () => {
+      const problem = demoProblem()
+      if (problem) return { state: 'unavailable', ...problem }
       const pullRequest = this.ofThread(threadId)
       return pullRequest ? { state: 'found', pullRequest } : { state: 'none', isDefaultBranch: false }
     })
@@ -375,6 +418,59 @@ export class FakeGitHub implements GitHubApi {
       this.put(threadId, page, next)
       return changed
     }, change)
+  }
+
+  /** `?prOlder`: a computer from before the list and the watch. */
+  async listsOpen(): Promise<boolean> {
+    return !demoFlag('prOlder')
+  }
+
+  openPullRequests(projectId: string): Promise<OpenPullRequest[]> {
+    return this.answer('openPullRequests', projectId, () => {
+      const problem = demoProblem()
+      if (problem) throw new NetError('pull_request_unavailable', problem.message, { details: { ...problem } })
+      const all = [...this.pages, ...[...this.listed.values()].flat(), ...this.opened.values(), ...this.others]
+      // As the computer: without how the checks stand.
+      return openPullRequestsOf(all.flatMap((page) => (!isIssue(page) && page.state === 'open' && page.identity.nameWithOwner === REPOSITORIES[projectId]
+        ? [{ number: page.number, title: page.title, url: page.url, isDraft: page.isDraft, author: page.author, headRefName: page.headRefName, updatedAt: page.updatedAt }] : [])).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)))
+    })
+  }
+
+  private watchOf(threadId: string, { number }: GitHubTarget): PullRequestWatch {
+    const watch = this.watches.get(threadId)
+    const on = watch !== undefined && watch.mode !== 'off'
+    if (watch?.number !== number) return { mode: 'off', state: 'off', linked: false, ...(on ? { other: watch.number } : {}) }
+    if (on && watch.nextAt <= Date.now()) watch.nextAt = Date.now() + 60_000
+    return { mode: watch.mode, state: on ? 'watching' : 'off', linked: true, ...(on ? { nextCheckAt: new Date(watch.nextAt).toISOString() } : {}) }
+  }
+
+  watch(threadId: string, target: GitHubTarget): Promise<PullRequestWatch | undefined> {
+    return this.answer('watch', threadId, () => (demoFlag('prOlder') ? undefined : this.watchOf(threadId, target)))
+  }
+
+  setWatch(threadId: string, target: GitHubTarget, mode: PullRequestWatchMode): Promise<PullRequestWatch> {
+    return this.answer('setWatch', threadId, () => {
+      this.watches.set(threadId, { number: target.number, mode, nextAt: Date.now() + 40_000 })
+      // A person is not there to comment, so one does a little later. Tests have no time to pass.
+      if (mode === 'notify' && this.latencyMs > 0) setTimeout(() => this.remark(threadId, target), 8_000)
+      return this.watchOf(threadId, target)
+    })
+  }
+
+  /** Someone comments on a pull request the thread watches. */
+  private remark(threadId: string, target: GitHubTarget): void {
+    const watch = this.watches.get(threadId)
+    if (watch?.mode !== 'notify' || watch.number !== target.number) return
+    const page = this.page(threadId, target)
+    this.put(threadId, page, { ...page, comments: [...page.comments, comment('priya-nair', 0, 'Tried it on a small phone too, and it feels right.', { id: `s${++this.sent}` })] })
+    this.tell?.(threadId, `Pull request #${target.number}: priya-nair commented`)
+    for (const entry of [...this.watchers]) if (entry.threadId === threadId) entry.listener(true)
+  }
+
+  onWatch(threadId: string, listener: (news: boolean) => void): () => void {
+    const entry = { threadId, listener }
+    this.watchers.add(entry)
+    return () => { this.watchers.delete(entry) }
   }
 
   mergeMethod(threadId: string, target: GitHubTarget): Promise<PullRequestMergeMethod | undefined> {
