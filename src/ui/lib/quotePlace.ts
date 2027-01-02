@@ -127,7 +127,7 @@ function lettersOf(row: Element) {
  * when it is known and still holds them, else nearest to it, else where they come first; else each of its lines that is
  * there, in order (text selected on into another message). Empty when none is.
  */
-export function quotedRanges(row: Element, quote: string, place?: Pick<QuotePlace, 'part' | 'start'> & { end?: number }): Range[] {
+export function quotedRanges(row: Element, quote: string, place?: Pick<QuotePlace, 'part' | 'start' | 'goesOn'> & { end?: number }): Range[] {
   const { shown, read, parts, rangeOf } = lettersOf(row)
   const part = place && parts.get(place.part)
   const near = part === undefined ? undefined : part + place!.start
@@ -135,8 +135,8 @@ export function quotedRanges(row: Element, quote: string, place?: Pick<QuotePlac
     const from = shown.at.findIndex((at) => at >= near!)
     const to = shown.at.findIndex((at) => at >= part + place!.end!)
     const words = shown.text.slice(from, to)
-    // Selected on into the next message, the quote only opens with them.
-    if (from >= 0 && to > from && asShown(quote).startsWith(words)) return [rangeOf(shown.at[from]!, shown.at[to - 1]!)]
+    // All of the quote, or only its opening where it was selected on into the next message.
+    if (from >= 0 && to > from && (place!.goesOn ? asShown(quote).startsWith(words) : asShown(quote) === words)) return [rangeOf(shown.at[from]!, shown.at[to - 1]!)]
   }
   /** After `from`, nearest to `to`: the words as the page shows them, then without marks, then as their Markdown reads. */
   const find = (words: string, to: number | undefined, from = -1): { first: number; last: number } | undefined => {

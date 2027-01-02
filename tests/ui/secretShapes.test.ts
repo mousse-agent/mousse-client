@@ -63,7 +63,11 @@ it.each([
   [`aws_access_key_id=${AWS_ID}\naws_secret_access_key=${aws}`, ''],
   // A key block that lost its end, words, and a whole one after them.
   [`Old one:\n${cut}\nthis one is gone, use:\n\n${pem}\nThanks`, 'Old one:\nthis one is gone, use:\nThanks'],
+  [`Old one:\n${cut}\nthis one is gone, use:\nMIIE ABCD EFGH a9Q=\n${pem}`, 'Old one:\nthis one is gone, use:'],
   [`${pem}\nThanks`, '\nThanks'],
+  // A whole block goes whole, also one in groups of letters that look like words.
+  ['-----BEGIN PRIVATE KEY-----\nMIIE ABCD EFGH a9Q=\n-----END PRIVATE KEY-----', ''],
+  ['-----BEGIN PRIVATE KEY-----\nabcd efgh ijkl mnop\n-----END PRIVATE KEY-----\nThanks', '\nThanks'],
   ['-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\nMIIE vQIB ADAN Bgkq hkiG 9w0B\n> Zx9abc==\n-----END RSA PRIVATE KEY-----', ''],
   // Every other shape is one piece.
   [`use sk-${a} now, or sk-${a}`, 'use  now, or '],

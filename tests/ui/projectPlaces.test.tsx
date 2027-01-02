@@ -205,6 +205,8 @@ describe('the Projects view', () => {
     expect(row('older work')).not.toHaveAccessibleName(/No threads/)
     fireEvent.click(row('older work'))
     expect(row('older work')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('No threads saved on this phone.')).toBeInTheDocument()
+    expect(screen.queryByText('No threads yet.')).not.toBeInTheDocument()
     expect(onNewThread).not.toHaveBeenCalled()
     expect(row('new')).toHaveAccessibleName(/No threads/)
   })

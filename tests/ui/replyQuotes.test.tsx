@@ -121,7 +121,7 @@ describe('the words of a quote in the message they came from', () => {
     element.innerHTML = html
     return element
   }
-  const found = (element: Element, quote: string, place?: { part: number; start: number; end?: number }) => quotedRanges(element, quote, place).map((range) => range.toString())
+  const found = (element: Element, quote: string, place?: { part: number; start: number; end?: number; goesOn?: true }) => quotedRanges(element, quote, place).map((range) => range.toString())
 
   it('finds them where they were selected, also among the same words elsewhere, and across paragraphs and marks', () => {
     const twice = row('<div class="bot-msg__text"><p>Retry the <b>build</b>, then</p><p>retry the <code>build</code> again.</p></div>')
@@ -144,6 +144,8 @@ describe('the words of a quote in the message they came from', () => {
     // Also with no place, and with one that no longer fits.
     expect(found(code, '__init__')).toEqual(['__init__'])
     expect(found(code, '__init__', { part: 0, start: 0, end: 8 })).toEqual(['__init__'])
+    // A place that came to hold only the quote's opening is no longer its place.
+    expect(found(row('<div class="bot-msg__text"><p>Go  retry now.</p></div>'), 'retry now', { part: 0, start: 3, end: 12 })).toEqual(['retry now'])
     // A "…" of its own is a letter like any other, and one that only says the quote was cut is not.
     const wait = row('<div data-words="0"><p>Wait a moment.</p></div><div data-words="1"><p>So: Wait… then go.</p></div>')
     expect(found(wait, 'Wait…')).toEqual(['Wait…'])
@@ -153,11 +155,11 @@ describe('the words of a quote in the message they came from', () => {
 
   it('finds the first line of words selected on into another message where it was selected', () => {
     const element = row('<div class="bot-msg__text"><p>retry later, retry</p></div>')
-    const starts = (place?: { part: number; start: number; end?: number }) => quotedRanges(element, 'retry\nAnd the next message', place).map((range) => range.startOffset)
-    expect(starts({ part: 0, start: 13, end: 18 })).toEqual([13])
+    const starts = (place?: { part: number; start: number; end?: number; goesOn?: true }) => quotedRanges(element, 'retry\nAnd the next message', place).map((range) => range.startOffset)
+    expect(starts({ part: 0, start: 13, end: 18, goesOn: true })).toEqual([13])
     // A place whose end is not known, or no longer fits.
     expect(starts({ part: 0, start: 13 })).toEqual([13])
-    expect(starts({ part: 0, start: 12, end: 18 })).toEqual([13])
+    expect(starts({ part: 0, start: 12, end: 18, goesOn: true })).toEqual([13])
     expect(starts()).toEqual([0])
   })
 

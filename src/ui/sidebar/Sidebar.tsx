@@ -396,7 +396,7 @@ function ProjectGroup({ project, threads, empty, lists, selectedId, lastThread, 
       </div>
       <Collapse open={expanded}>
         <div className="m-sb-children">
-          {threads.length === 0 && <p className="m-sb-empty">No threads yet.</p>}
+          {threads.length === 0 && <p className="m-sb-empty">{project.cut ? 'No threads saved on this phone.' : 'No threads yet.'}</p>}
           {shown.map((thread) => (
             <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} last={isLastThread(lastThread, thread)} actions={actions} hasOptions={hasOptions} />
           ))}
