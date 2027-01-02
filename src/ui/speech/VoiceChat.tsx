@@ -50,7 +50,7 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
     () => speech
       ? new VoiceModeController({
           speech,
-          openMic: (events) => openVoiceMic(speech, events),
+          openMic: (events, signal) => openVoiceMic(speech, events, signal),
           createPlayer: (events) => (output?.usable() ? new StreamingClipPlayer(events, output) : new ClipPlayer(events)),
         })
       : null,

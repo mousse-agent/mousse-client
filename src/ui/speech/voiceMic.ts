@@ -3,6 +3,7 @@
 // computer, from a moment before its first sound on.
 import { CHANGED_HANDS, SpeechError, handedOver, type ComputerSpeech, type SpeechRecording } from '../../connection/speech'
 import { frameLevel, meter, type AudioLevels } from './audioLevels'
+import { keepSounding } from './keepSounding'
 import { SPEECH_FRAME_SAMPLES, SPEECH_SAMPLE_RATE, loadSpeechModel } from './speechModel'
 import { TurnDetector } from './turnDetector'
 import { playWaitingSound } from './waitingSound'
@@ -29,7 +30,7 @@ export interface VoiceMicEvents {
   onEnd(said: Utterance): void
   /** The computer wrote more words. */
   onWords(): void
-  /** The microphone stopped by itself. */
+  /** The microphone stopped by itself, and could not be opened again. */
   onError(error: unknown): void
 }
 
@@ -69,6 +70,11 @@ const INTERRUPT_LEVEL = 0.35
 /** How long the sound may take to start before voice chat gives up. */
 const START_MS = 1500
 
+/** Waits before each try to open a microphone that went away, as on the desktop (renderer/dictation/microphone.ts). */
+const MIC_BACK_MS = [0, 500, 1_000, 2_000, 4_000]
+/** A try without an answer for this long has failed. */
+const MIC_OPEN_MS = 3_000
+
 /**
  * Echo cancellation stays on, so the phone's own voice does not cut a reply short; noise suppression and gain control stay
  * off, since on Android they swallow the start of a short word.
@@ -79,6 +85,11 @@ const CAPTURE = `
 registerProcessor('voice-capture', class extends AudioWorkletProcessor {
   frame = new Float32Array(${SPEECH_FRAME_SAMPLES})
   filled = 0
+  on = true
+  constructor() {
+    super()
+    this.port.onmessage = () => { this.on = false }
+  }
   process([[samples]]) {
     for (let at = 0; samples && at < samples.length; at++) {
       this.frame[this.filled++] = samples[at]
@@ -86,7 +97,7 @@ registerProcessor('voice-capture', class extends AudioWorkletProcessor {
       this.port.postMessage(this.frame)
       this.filled = 0
     }
-    return true
+    return this.on
   }
 })`
 
@@ -144,45 +155,136 @@ class Said implements Utterance {
   }
 }
 
-/** Opens the microphone (on Android this asks for permission the first time). Throws the browser's error. */
-export async function openVoiceMic(speech: ComputerSpeech, events: VoiceMicEvents): Promise<VoiceMic> {
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Opens the microphone (on Android this asks for permission the first time). Throws the browser's error. One that goes
+ * away (a headset taken off, another app) is opened again, as muted as it was; `onError` tells when that cannot be done,
+ * at once when it may no longer be used. Every microphone the phone gives is stopped unless it is the one listened to,
+ * also one that comes late. `signal` closes it, at once also while it is still being opened.
+ */
+export async function openVoiceMic(speech: ComputerSpeech, events: VoiceMicEvents, signal?: AbortSignal): Promise<VoiceMic> {
   if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: VOICE_AUDIO })
-  const [track] = stream.getTracks()
+  /** The only one that is on. */
+  let stream: MediaStream | null = null
   let context: AudioContext | undefined
+  let muted = false
+  let closed = false
+  let letSound: (() => void) | undefined
+  const drop = () => {
+    stream?.getTracks().forEach((track) => track.stop())
+    stream = null
+  }
   const release = () => {
-    track.onended = null
-    track.stop()
+    closed = true
+    letSound?.()
+    drop()
     void context?.close().catch(() => undefined)
   }
+  /** Asks the phone for one. False when its answer came too late to keep it. */
+  const ask = async (): Promise<boolean> => {
+    const next = await navigator.mediaDevices.getUserMedia({ audio: VOICE_AUDIO })
+    for (const track of next.getTracks()) {
+      if (closed || stream) track.stop()
+      else track.enabled = !muted
+    }
+    if (closed || stream) return false
+    stream = next
+    return true
+  }
+  /** Called after each wait for the phone: voice chat may have ended meanwhile. */
+  const stillWanted = () => {
+    if (closed) throw new DOMException('Voice chat ended', 'AbortError')
+  }
   try {
+    if (signal?.aborted) closed = true
+    signal?.addEventListener('abort', release, { once: true })
+    stillWanted()
+    await ask()
+    stillWanted()
     const model = await loadSpeechModel()
+    stillWanted()
     context = new AudioContext({ sampleRate: SPEECH_SAMPLE_RATE })
     const url = URL.createObjectURL(new Blob([CAPTURE], { type: 'text/javascript' }))
     await context.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url))
     // Without a running one voice chat would listen for ever.
-    await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, START_MS))])
+    await Promise.race([context.resume(), delay(START_MS)])
+    stillWanted()
     if (context.state !== 'running') throw new DOMException('The sound did not start', 'NotSupportedError')
-    const source = context.createMediaStreamSource(stream)
-    const capture = new AudioWorkletNode(context, 'voice-capture', { outputChannelCount: [1] })
-    // It writes nothing: the way out only keeps it running.
-    source.connect(capture).connect(context.destination)
-    const ears = listen(speech, events, (frame) => model.push(frame))
-    capture.port.onmessage = ({ data }: MessageEvent<Float32Array>) => ears.hear(data)
-    track.onended = () => events.onError(new DOMException('The microphone stopped', 'NotReadableError'))
-    const { levels } = meter(context, source)
     const playing = context
+    const ears = listen(speech, events, (frame) => model.push(frame))
+    let levels: AudioLevels = () => []
+    /** Listens to the one that is on; when that fails it is stopped. */
+    const take = () => {
+      try {
+        const [track] = stream!.getTracks()
+        if (track.readyState === 'ended') throw new DOMException('The microphone did not open', 'NotReadableError')
+        const source = playing.createMediaStreamSource(stream!)
+        const capture = new AudioWorkletNode(playing, 'voice-capture', { outputChannelCount: [1] })
+        // It writes nothing: the way out only keeps it running.
+        source.connect(capture).connect(playing.destination)
+        levels = meter(playing, source).levels
+        capture.port.onmessage = ({ data }: MessageEvent<Float32Array>) => ears.hear(data)
+        track.onended = () => {
+          // Silence goes on coming from it, and some is on its way here: that is no pause of the person's, whose words go
+          // on with the next one.
+          capture.port.onmessage = null
+          // Without a word it would work on for as long as voice chat is open.
+          capture.port.postMessage('over')
+          source.disconnect()
+          drop()
+          if (!closed) void reopen()
+        }
+      } catch (error) {
+        drop()
+        throw error
+      }
+    }
+    const lost = (error: unknown) => {
+      if (closed) return
+      release()
+      events.onError(error)
+    }
+    /** How often one was opened again. */
+    let taken = 0
+    const again = async () => {
+      try {
+        if (!(await ask())) return
+        take()
+        taken++
+      } catch (error) {
+        if (['NotAllowedError', 'SecurityError'].includes((error as Partial<Error> | null)?.name ?? '')) lost(error)
+        throw error
+      }
+    }
+    const reopen = async () => {
+      const before = taken
+      let failure: unknown
+      for (const wait of MIC_BACK_MS) {
+        if (wait) await delay(wait)
+        // The answer to an earlier try may have come meanwhile.
+        if (closed || taken !== before) return
+        try {
+          return await Promise.race([again(), delay(MIC_OPEN_MS).then(() => { throw new DOMException('The microphone did not open', 'NotReadableError') })])
+        } catch (error) {
+          failure = error
+        }
+      }
+      if (taken === before) lost(failure)
+    }
+    take()
+    letSound = keepSounding(playing, { onLost: lost })
     return {
-      levels,
+      levels: () => levels(),
       get maybeSpeech() { return ears.maybeSpeech },
       cut: ears.cut,
-      setMuted: (muted) => {
-        track.enabled = !muted
+      setMuted: (value) => {
+        muted = value
+        for (const track of stream?.getTracks() ?? []) track.enabled = !muted
         ears.setMuted(muted)
       },
       waitingSound: () => playWaitingSound(playing),
       close: () => {
-        capture.port.onmessage = null
         ears.setMuted(true)
         release()
       },

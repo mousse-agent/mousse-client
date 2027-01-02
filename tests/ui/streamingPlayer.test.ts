@@ -77,7 +77,7 @@ function fakeAudio() {
     context: () => (makeContext ? makeContext() : ctx) as unknown as AudioContext,
     broken,
     element: (clip) => {
-      const element = { audio: { play: vi.fn(() => play()), pause: vi.fn(), onended: null as (() => void) | null, onerror: null as (() => void) | null, currentTime: 0, duration: 2 }, released: false, rate: clip.rate }
+      const element = { audio: Object.assign(new EventTarget(), { play: vi.fn(() => play()), pause: vi.fn(), onended: null as (() => void) | null, onerror: null as (() => void) | null, currentTime: 0, duration: 2 }), released: false, rate: clip.rate }
       elements.push(element)
       return { audio: element.audio as unknown as HTMLAudioElement, release: () => { element.released = true } }
     },
@@ -919,5 +919,134 @@ describe('the streaming player', () => {
         watch.stop()
       })
     })
+  })
+})
+
+describe('when the phone\'s sound fails under a reply', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  /** A reply of ten seconds on an output that plays by the (fake) clock, until `fail` breaks it. */
+  function reply(seconds = 10) {
+    const ctx = player()
+    /** Whether the phone opens its output again when asked. */
+    let opens = true
+    let stands = false
+    const timer = setInterval(() => { if (ctx.ctx.state === 'running' && !stands) ctx.advance(ctx.ctx.currentTime + 0.1) }, 100)
+    const told = () => (ctx.ctx as unknown as { onerror: (() => void) | null }).onerror?.()
+    ctx.ctx.resume.mockImplementation(async () => {
+      if (!opens) return told()
+      stands = false
+      ctx.ctx.state = 'running'
+    })
+    ctx.player.push({ index: 0, bytes: wav(RATE * seconds), mimeType: 'audio/wav', rate: 1 })
+    ctx.player.end()
+    return {
+      ...ctx,
+      tries: ctx.ctx.resume,
+      /** The browser stops the context, and says so. */
+      fail: () => { ctx.ctx.state = 'suspended'; told() },
+      /** An older web view says nothing: it runs, and its clock stands still. */
+      stand: () => { stands = true },
+      gone: () => { opens = false },
+      back: () => { opens = true },
+      leave: () => clearInterval(timer),
+    }
+  }
+
+  it.each([['stops', 'fail'], ['stands still without a word', 'stand']] as const)('the reply goes on where it was, to its end, when its output %s', async (_what, how) => {
+    const ctx = reply()
+    await vi.advanceTimersByTimeAsync(3_000)
+    ctx[how]()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(ctx.tries).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(ctx.events.done).toHaveBeenCalledOnce()
+    expect(ctx.events.failed).not.toHaveBeenCalled()
+    // Nothing of it was started a second time.
+    expect(ctx.scheduled).toHaveLength(1)
+    ctx.leave()
+  })
+
+  it('is brought back each time it fails again, when it sounded in between', async () => {
+    const ctx = reply(30)
+    for (let time = 1; time <= 6; time++) {
+      await vi.advanceTimersByTimeAsync(3_000)
+      ctx.fail()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(ctx.ctx.state).toBe('running')
+    }
+    expect(ctx.events.failed).not.toHaveBeenCalled()
+    ctx.leave()
+  })
+
+  it('is waited for when the output takes a moment to come back, also as more of the reply arrives', async () => {
+    const ctx = player()
+    const [first, second, ...rest] = parts(0, wav(RATE * 4), 30 * 1024)
+    ctx.player.pushPart(first!)
+    const { state } = ctx.ctx
+    expect(state).toBe('running')
+    ctx.ctx.resume.mockImplementation(async () => undefined)
+    ctx.ctx.state = 'suspended'
+    ;(ctx.ctx as unknown as { onerror: () => void }).onerror()
+    ctx.player.pushPart(second!)
+    await vi.advanceTimersByTimeAsync(2_200)
+    ctx.ctx.resume.mockImplementation(async () => { ctx.ctx.state = 'running' })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(ctx.ctx.state).toBe('running')
+    for (const part of rest) ctx.player.pushPart(part)
+    expect(ctx.events.failed).not.toHaveBeenCalled()
+    ctx.player.stop()
+  })
+
+  it.each([['stops', 'fail'], ['stands still without a word', 'stand']] as const)('the reply ends, once, and the next ones play another way, when the output %s for good', async (_what, how) => {
+    const ctx = reply()
+    await vi.advanceTimersByTimeAsync(3_000)
+    ctx.gone()
+    ctx.ctx.suspend.mockResolvedValue(undefined)
+    ctx[how]()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(ctx.events.failed).toHaveBeenCalledOnce()
+    expect(ctx.broken).toHaveBeenCalled()
+    const tries = ctx.tries.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(ctx.tries).toHaveBeenCalledTimes(tries)
+    ctx.leave()
+  })
+
+  it('does not take a pause for a failure', async () => {
+    const ctx = reply()
+    await vi.advanceTimersByTimeAsync(3_000)
+    ctx.player.pause()
+    // Nothing sounds: a clock that stands still then is no failure.
+    ctx.stand()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(ctx.tries).not.toHaveBeenCalled()
+    expect(ctx.events.failed).not.toHaveBeenCalled()
+    ctx.player.stop()
+    ctx.leave()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('ends the reply when a clip in an audio element stands still', async () => {
+    const ctx = player()
+    ctx.player.push({ index: 0, bytes: new Uint8Array([1, 2, 3]), mimeType: 'audio/mpeg', rate: 1.5 })
+    await vi.advanceTimersByTimeAsync(0)
+    const { audio } = ctx.elements[0]!
+    ;(audio as unknown as EventTarget).dispatchEvent(new Event('play'))
+    for (let time = 1; time <= 10; time++) {
+      audio.currentTime = time
+      await vi.advanceTimersByTimeAsync(2_000)
+    }
+    expect(ctx.events.failed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(ctx.events.failed).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

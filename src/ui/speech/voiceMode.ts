@@ -16,6 +16,7 @@ import { bargeInOutcome, isListeningSound, withoutEcho } from './bargeIn'
 import { bytesPerCharacter, countHeard, heardNote, heardWhole, spokenSentences, type ClipPlayed, type SpokenPiece, type SpokenSentence } from './heardReply'
 import type { Utterance, VoiceMic, VoiceMicEvents } from './voiceMic'
 import { microphoneError, NO_SPEECH_MESSAGE } from './useDictation'
+import { FINAL_CODES, SPEAK_RETRY_DELAYS_MS } from './readAloud'
 import { steadyInterval } from '../lib/steadyTimer'
 import { setVoiceValues, voiceValues } from '../lib/voicePrefs'
 
@@ -109,7 +110,8 @@ export interface VoicePlayer {
 
 export interface VoiceModeDeps {
   speech: ComputerSpeech
-  openMic(events: VoiceMicEvents): Promise<VoiceMic>
+  /** `signal`: voice chat ended, also while the microphone is still being opened. */
+  openMic(events: VoiceMicEvents, signal: AbortSignal): Promise<VoiceMic>
   /** `idle`: every clip pushed so far has played, and more may come. */
   createPlayer(events: { playing(): void; idle(): void; done(): void; failed(error: Error): void }): VoicePlayer
   now?(): number
@@ -365,6 +367,8 @@ function sameReply(one: ReplyTurn | null, other: ReplyTurn): boolean {
 interface ReplyTurn {
   /** The computer's models were warmed once this turn's voice ended: once is enough. */
   warmed?: boolean
+  /** How often the piece that is asked for now has failed. */
+  failures: number
   /** Messages there before sending: none of them is this turn's. */
   seen: Set<string>
   said: string
@@ -422,7 +426,7 @@ interface ReplyTurn {
 function replyTurn(said: string, now: number): ReplyTurn {
   return {
     seen: new Set(), said, sent: false, admitted: false, sawWorking: false, sentAt: now, settled: false, waiting: false, resumed: false, settle: null, timeout: null, text: '', line: null,
-    taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, player: null, sounding: false, played: false, held: false, controller: new AbortController(),
+    taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, failures: 0, player: null, sounding: false, played: false, held: false, controller: new AbortController(),
   }
 }
 
@@ -444,8 +448,8 @@ export class VoiceModeController {
   private computerCues: boolean | undefined
   /** Stops the waiting sound, while there is one. */
   private quietWait: (() => void) | null = null
-  /** The first use's model download on the computer, while voice chat starts. */
-  private preparation: AbortController | null = null
+  /** Aborted as voice chat ends: cancels the first use's model download on the computer, and lets the microphone go. */
+  private closing: AbortController | null = null
   private turn: ReplyTurn | null = null
   /** A reply's opening is read before its first sentence ends (speakableOpening): not with a provider's voice. */
   private openingEarly = true
@@ -565,6 +569,7 @@ export class VoiceModeController {
     if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
     this.set({ ...OFF, phase: 'starting' })
+    const { signal } = (this.closing = new AbortController())
     this.computerCues = undefined
     // A refusal holds for the whole voice chat, also across reconnects: opening it again asks again.
     this.prepareRefused = false
@@ -585,13 +590,10 @@ export class VoiceModeController {
       // options, which say whether the computer can warm a model without cutting off a recording on another one.
       this.warm()
       if (!dictation.selection) {
-        const controller = new AbortController()
-        this.preparation = controller
         const picked = await firstDictationModel(this.deps.speech, dictation, {
-          signal: controller.signal,
+          signal,
           onDownloading: (label, state) => { if (id === this.session) this.set({ preparing: downloadingText(label, state) }) },
         })
-        if (this.preparation === controller) this.preparation = null
         if (id !== this.session) return
         this.set({ preparing: null })
         if (!picked) return this.set({ chooser: 'dictation' })
@@ -612,7 +614,7 @@ export class VoiceModeController {
         onEnd: (utterance) => void this.heard(utterance),
         onWords: () => this.show(),
         onError: (error) => { if (id === this.session) this.fail(microphoneError(error)) },
-      })
+      }, signal)
       if (id !== this.session) {
         mic.close()
         return
@@ -1241,6 +1243,7 @@ export class VoiceModeController {
       () => {
         if (this.turn !== turn) return
         turn.inFlight = false
+        turn.failures = 0
         piece.whole = true
         // A piece that gave no audio leaves the pause before it in place.
         // A faster voice pauses less, as on the desktop.
@@ -1249,6 +1252,19 @@ export class VoiceModeController {
       },
       (cause: unknown) => {
         if (this.turn !== turn || signal.aborted) return
+        // Asked for again only while the player was given nothing of it: each try may come from another voice, which cuts the
+        // text another way.
+        const final = piece.clips.length || (cause instanceof SpeechError && FINAL_CODES.has(cause.code))
+        const wait = final ? undefined : SPEAK_RETRY_DELAYS_MS[turn.failures++]
+        if (wait !== undefined) {
+          setTimeout(() => {
+            if (this.turn !== turn) return
+            turn.inFlight = false
+            turn.queue.unshift(piece)
+            this.pump()
+          }, wait)
+          return
+        }
         turn.inFlight = false
         if (cause instanceof SpeechError && cause.code === 'no_model') {
           turn.queue.unshift(piece)
@@ -1354,9 +1370,8 @@ export class VoiceModeController {
 
   private teardown(): void {
     this.session++
-    // Leaving while the computer downloads its first model cancels the download there.
-    this.preparation?.abort()
-    this.preparation = null
+    this.closing?.abort()
+    this.closing = null
     this.speaking = null
     for (const { utterance } of this.unsent.splice(0)) utterance.cancel()
     this.spokenOver = null

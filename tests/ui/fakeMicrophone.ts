@@ -59,11 +59,12 @@ const param = () => ({ value: 0, setValueAtTime: () => undefined, linearRampToVa
 
 /** The browser's sound as `openVoiceMic` uses it, for tests of the whole app; the test speaks through what this returns. */
 export function stubMicrophoneSound() {
-  let port: { onmessage: ((event: { data: Float32Array }) => void) | null } = { onmessage: null }
+  const newPort = () => ({ onmessage: null as ((event: { data: Float32Array }) => void) | null, postMessage: vi.fn() })
+  let port = newPort()
   vi.stubGlobal('AudioContext', class {
     state = 'running'
     sampleRate = SPEECH_SAMPLE_RATE
-    currentTime = 0
+    get currentTime() { return performance.now() / 1000 }
     destination = node()
     audioWorklet = { addModule: () => Promise.resolve() }
     createAnalyser() { return { ...node(), fftSize: 1024, frequencyBinCount: 512, getFloatFrequencyData: (out: Float32Array) => out.fill(-100), getFloatTimeDomainData: (out: Float32Array) => out.fill(0) } }
@@ -76,7 +77,7 @@ export function stubMicrophoneSound() {
     close() { return Promise.resolve() }
   })
   vi.stubGlobal('AudioWorkletNode', class {
-    port = (port = { onmessage: null })
+    port = (port = newPort())
     connect(to: unknown) { return to }
   })
   const hear = (likely: number, ms: number) => { for (const data of frames(likely, ms)) port.onmessage?.({ data }) }

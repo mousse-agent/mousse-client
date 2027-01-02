@@ -8,7 +8,7 @@ import { ToastHost } from '../../src/ui/toast/ToastHost'
  * Audio that records which clip it plays; a clip ends when the test says so, or at once with `autoEnd`. `all` holds the
  * elements played, in order (the player also makes the next one ahead of time, to load it).
  */
-class FakeAudio {
+class FakeAudio extends EventTarget {
   static all: FakeAudio[] = []
   static autoEnd = true
   static failing = new Set<string>()
@@ -19,7 +19,7 @@ class FakeAudio {
   playing = false
   preload = ''
   src = ''
-  constructor(src?: string) { if (src) this.src = src }
+  constructor(src?: string) { super(); if (src) this.src = src }
   play(): Promise<void> {
     if (!FakeAudio.all.includes(this)) FakeAudio.all.push(this)
     if (FakeAudio.failing.has(this.label)) return Promise.reject(new Error('cannot decode'))
