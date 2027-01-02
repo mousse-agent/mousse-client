@@ -8,25 +8,27 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - The words of a reply in a thread fade in as they come, and the page rises evenly instead of jumping line by line.
 - A message you send to your agent or a bot pops in at the end of the chat, and the chat glides up to make room for it.
+- In a thread, tap Worked for and its steps open right below it. The line you tapped no longer jumps off the screen.
+- A thread's Pull request panel lists all open pull requests of the project. Tap one to read, review or merge it.
+- A pull request has a bell: the thread gets a line when something changes on it, or its agent wakes up and acts on it.
+- Swipe the bar for background work left or right to shrink it to a small bubble on that side. Tap to bring it back.
+- Reminders a bot sets or changes are now one small line under its reply. Tap it for names and times, and a name for more.
+- Cards a bot designs itself, like a weather card or a timetable, now show in its chat on the phone.
 - While you select words in a chat, the page stays still, also when a reply is being written below.
+- Tap the quote above a message in a bot's chat and the exact words it quotes light up, not the whole message.
 - The line that said "Writing" no longer stands under words that are being written.
 - More of what an agent does reads in plain words, like "Listed saved secrets" or "Changed Mousse's settings".
 - When agents send each other their full answers, the message shows the words alone, without the tags around them.
 - Paste a key into a Group and the message box warns you that whoever reads it can use it. One tap takes it out.
 - When your bot asks before it sends something you asked for in a Group, the card says which Group and channel it was.
-- Tap the quote above a message in a bot's chat and the exact words it quotes light up, not the whole message.
 - A project without threads has a grey name and a 0 in its row. Tap it to start a thread there.
-- A pull request has a bell: the thread gets a line when something changes on it, or its agent wakes up and acts on it.
-- A thread's Pull request panel lists all open pull requests of the project. Tap one to read, review or merge it.
 - Projects with the most threads are on top, and the thread filter can show the threads in no project.
 - A thread's row shows how its pull requests stand, and its Pull request panel lists them all.
 - Pictures from the web now show in a bot's chat. The bot's computer fetches them, so the website never sees your phone.
-- Cards a bot designs itself, like a weather card or a timetable, now show in its chat on the phone.
 - An applet goes on where you left it on the computer, and your agent or bot sees what you do in it on the phone.
 - Type @ in a Group to find your own bots that are not in it yet. Tap one to add it, and it is tagged once it is there.
 - A bot's whole name typed out in a Group now tags it too, as it does for a person.
 - Tap any bot in a Group to open its settings. For somebody else's bot you see what it can do and who can use it.
-- In a thread, tap Worked for and its steps open right below it. The line you tapped no longer jumps off the screen.
 - While an agent works, its line says more: what it just ran, what it waits for, and a countdown before it tries again.
 - That line stays long enough to read and changes softly, so it no longer flickers when the agent is quick.
 - When you switch a thread's model, the note about it stands right under your message, above the agent's work.
@@ -36,12 +38,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Sending a message to a bot while you read further up keeps your place. Tap Go to latest to see the answer.
 - A message you reply to is quoted in plain words, without stars and web addresses.
 - A reply to a message of files alone quotes their names exactly as they are. Pictures alone are quoted as photos.
-- Reminders a bot sets or changes are now one small line under its reply. Tap it for names and times, and a name for more.
 - Files in a bot's chat are small cards that show how each file starts. Swipe sideways when there are several.
 - Commit, push and open a pull request from a thread's Changes, in one go. The message is written for you.
 - In Changes, untick a file to leave it out of the commit. It opens on what is not committed yet.
 - One bar above the message box in place of a pile of them. It shows what matters most now, and +2 opens the rest.
-- Swipe the bar for background work left or right to shrink it to a small bubble on that side. Tap to bring it back.
 - Long answers show up more smoothly as they are written, with less work for your phone.
 - In threads and bot chats, Go to latest is a small round arrow at the side. It no longer covers what you read.
 - Group channels have the same arrow now, after you scroll up. Tap it to go back to the newest messages.
