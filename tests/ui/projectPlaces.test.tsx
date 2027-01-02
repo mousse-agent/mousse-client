@@ -218,6 +218,8 @@ describe('the Projects view', () => {
     const row = screen.getByText('quiet').closest('button')!
     expect(row).not.toHaveAccessibleName(/No threads/)
     expect(row).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(row)
+    expect(screen.getByText('No threads match the filter.')).toBeInTheDocument()
   })
 
   it('a computer that answers late moves nothing until the app was left', () => {

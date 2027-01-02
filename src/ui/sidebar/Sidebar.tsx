@@ -357,11 +357,13 @@ function Collapsible({ title, count, open, onToggle, icon, label, children }: { 
   )
 }
 
-function ProjectGroup({ project, threads, empty, lists, selectedId, lastThread, computer, expanded: open, onToggle, actions, hasOptions, onNewThread }: {
+function ProjectGroup({ project, threads, empty, none, lists, selectedId, lastThread, computer, expanded: open, onToggle, actions, hasOptions, onNewThread }: {
   project: ListProject
   threads: ListThread[]
   /** It is known to have no threads, not only none that pass the filter or were saved. */
   empty: boolean
+  /** What it says, open, while it shows no thread. */
+  none: string
   lists: ComputerLists
   selectedId?: string
   lastThread?: UsedThread
@@ -396,7 +398,7 @@ function ProjectGroup({ project, threads, empty, lists, selectedId, lastThread, 
       </div>
       <Collapse open={expanded}>
         <div className="m-sb-children">
-          {threads.length === 0 && <p className="m-sb-empty">{project.cut ? 'No threads saved on this phone.' : 'No threads yet.'}</p>}
+          {threads.length === 0 && <p className="m-sb-empty">{none}</p>}
           {shown.map((thread) => (
             <ThreadRow key={thread.id} thread={thread} status={lists.status[thread.id]} active={thread.id === selectedId} last={isLastThread(lastThread, thread)} actions={actions} hasOptions={hasOptions} />
           ))}
@@ -1008,6 +1010,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
                   project={project}
                   threads={threads}
                   empty={!project.cut && !found.byProject.has(project.id)}
+                  none={found.byProject.has(project.id) ? 'No threads match the filter.' : project.cut ? 'No threads saved on this phone.' : 'No threads yet.'}
                   lists={lists}
                   selectedId={selectedId}
                   lastThread={lastThread}

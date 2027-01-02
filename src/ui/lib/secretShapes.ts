@@ -132,22 +132,20 @@ export function pastedSecretReplacement(text: string, name: string): string {
 
 // For Remove it, which only the phone has. Of all shapes only an AWS pair and a key block can have words in between.
 
-/** Whether a line is somebody's: most of its words read as words, not as pieces of a key. */
+/** Whether a line in a key block is somebody's: most of its words read as words, not as pieces of a key or one of its headers. */
 function isProse(line: string): boolean {
+  if (/^(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID): /.test(line)) return false
   const words = line.split(/\s+/).filter(Boolean)
   return words.filter((word) => /^[("'“‘]*[A-Za-z]?[a-z]+(?:['’-][a-z]+)*[)"'”’.,:;!?…]*$/.test(word) || /[^ -~]/.test(word)).length * 2 > words.length
 }
 
 /**
  * The words inside a key block's `span`. A block that is whole has none, however its lines look. One that lost its end
- * runs on to the end of the next block: after its own lines, those that read as words are somebody's.
+ * runs on to the end of the next block, and its lines that read as words are somebody's.
  */
 function wordsInPem(span: string): string {
   const starts = [...span.matchAll(/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g)]
-  return starts.slice(0, -1).map((start, index) => {
-    const block = span.slice(start.index, starts[index + 1]!.index)
-    return block.slice(pemEnd(block, 0, start[0])).split('\n').filter(isProse)
-  }).flat().join('\n')
+  return span.slice(0, starts.at(-1)?.index).split('\n').filter(isProse).join('\n')
 }
 
 /** `text` without the key found at `shape`, wherever it stands: only the key's own parts go, and the words between them stay. */

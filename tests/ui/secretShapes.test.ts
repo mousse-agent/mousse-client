@@ -64,6 +64,8 @@ it.each([
   // A key block that lost its end, words, and a whole one after them.
   [`Old one:\n${cut}\nthis one is gone, use:\n\n${pem}\nThanks`, 'Old one:\nthis one is gone, use:\nThanks'],
   [`Old one:\n${cut}\nthis one is gone, use:\nMIIE ABCD EFGH a9Q=\n${pem}`, 'Old one:\nthis one is gone, use:'],
+  [`${cut}\nNote: use the new one.\n${pem}`, 'Note: use the new one.'],
+  [`-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG\nComment: made for the nightly copy\n\nYWJjZA==\nsend this one:\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nYWJjZA==\n-----END PGP PRIVATE KEY BLOCK-----`, 'send this one:'],
   [`${pem}\nThanks`, '\nThanks'],
   // A whole block goes whole, also one in groups of letters that look like words.
   ['-----BEGIN PRIVATE KEY-----\nMIIE ABCD EFGH a9Q=\n-----END PRIVATE KEY-----', ''],
