@@ -110,11 +110,14 @@ export function StatusIcon({ status }: { status?: ThreadStatus }) {
   }
 }
 
-/** A card's status mark, before its time: Working, Needs you, Done, Failed, Waiting or Paused (labelled for screen readers); idle shows none. */
-function CardStatus({ status }: { status?: ThreadStatus }) {
+/**
+ * A card's status mark, before its time: Working (`working`: its words, with for how long), Needs you, Done, Failed,
+ * Waiting or Paused (labelled for screen readers); idle shows none.
+ */
+function CardStatus({ status, working = 'Working' }: { status?: ThreadStatus; working?: string }) {
   switch (status?.state) {
     case 'processing':
-      return <Loader2 size={15} strokeWidth={1.75} className="m-sb-spin" aria-label="Working" />
+      return <Loader2 size={15} strokeWidth={1.75} className="m-sb-spin" aria-label={working} />
     case 'awaiting_input':
       return <CircleAlert size={15} strokeWidth={1.75} aria-label={status.secret ? SECRET_WAIT : 'Needs you'} />
     case 'completed':
@@ -259,6 +262,7 @@ const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, 
   projectName?: string
   /** The project's picture from its computer, when it has one. */
   projectIcon?: string
+  /** The time now, or the start of today for a row that counts nothing: it is then drawn again once a day, not every tick. */
   now: number
   /** The computer it runs on, what that one runs, and whether it can't be reached (`RowComputer`). */
   computerName?: string
@@ -289,7 +293,8 @@ const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, 
   const swipeLabel = thread.settled ? 'Unarchive' : 'Archive'
   // The time is written as on a bot's row; how long a working thread has been at it stands in words beside its project.
   const time = rowTime(thread.updatedAt, new Date(now))
-  const working = status?.state === 'processing' ? threadAge(status.since ?? thread.updatedAt, now) : undefined
+  const age = status?.state === 'processing' ? threadAge(status.since ?? thread.updatedAt, now) : undefined
+  const working = age && (age === 'now' ? 'Working' : `Working ${age}`)
   const tone = status ? STATUS_TONES[status.state] : undefined
   const secret = !!status?.secret
   const hiddenText = showHidden ? hiddenLabel(thread, 'short', now) : undefined
@@ -321,15 +326,20 @@ const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, 
             {thread.unsent && <Clock size={14} strokeWidth={1.5} className="m-sb-card__unsent" aria-label="Not on its computer yet" />}
             {thread.pinned && <Pin size={14} strokeWidth={1.5} className="m-sb-card__pin" aria-label="Pinned" />}
             {thread.muted && <BellOff size={14} strokeWidth={1.5} className="m-sb-card__muted" aria-label="Muted" />}
-            <CardStatus status={status} />
+            <CardStatus status={status} working={working} />
           </span>
           {time && <span className="bot-row-time">{time}</span>}
         </span>
         <span className="m-chat-row__preview bot-row-state m-sb-card__detail" data-tone="idle">
           <span className="m-sb-card__project">{projectName ?? 'No project'}</span>
-          {working && <span className="m-sb-card__working"><span aria-hidden="true">Working</span>{working !== 'now' && ` ${working}`}</span>}
-          {secret && <span className="m-sb-card__secret" aria-hidden="true">{SECRET_WAIT}</span>}
-          {hiddenText && <span className="m-sb-card__hidden"><EyeOff size={13} strokeWidth={1.5} aria-hidden="true" />{hiddenText}</span>}
+          {(working || secret || hiddenText) && (
+            <span className="m-sb-card__now">
+              {/* Said by the status mark above. */}
+              {working && <span className="m-sb-card__working" aria-hidden="true">{working}</span>}
+              {secret && <span className="m-sb-card__secret" aria-hidden="true">{SECRET_WAIT}</span>}
+              {hiddenText && <span className="m-sb-card__hidden"><EyeOff size={13} strokeWidth={1.5} aria-hidden="true" />{hiddenText}</span>}
+            </span>
+          )}
           <span className="m-sb-card__end">
             {thread.worktree && <GitBranch size={14} strokeWidth={1.5} aria-label="Worktree" />}
             {thread.pullRequests && <PullRequestCount entries={thread.pullRequests} />}
@@ -905,6 +915,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
     holdSelect: (thread) => onStartSelect?.(thread),
     swipe: (thread) => onSwipeArchive?.(thread),
   }
+  const today = new Date(now).setHours(0, 0, 0, 0)
   const card = (thread: ListThread, showHidden = false) => {
     const computer = computerOf?.(thread.id)
     const writes = changes(thread.id)
@@ -916,7 +927,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
       status={lists.status[thread.id]}
       active={thread.id === selectedId}
       last={isLastThread(lastThread, thread)}
-      now={now}
+      now={showHidden || lists.status[thread.id]?.state === 'processing' ? now : today}
       computerName={computer?.name}
       computerSystem={computer?.system}
       computerOffline={computer?.offline}

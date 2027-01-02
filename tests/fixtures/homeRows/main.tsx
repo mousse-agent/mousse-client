@@ -1,6 +1,7 @@
 // Home's Threads and Bots lists under each other (Sidebar.tsx), each row with a partner in the other list, for
 // tests/ui/homeRowsLayout.test.ts: on a computer, on one that can't be reached, and with no computer named (`?alone`).
-// The threads carry every mark a row can have. `?light` draws the light theme.
+// The threads carry every mark a row can have. `?light` draws the light theme, and `?hidden` the same threads hidden,
+// which their rows say too, in the open Hidden section.
 import { createRoot } from 'react-dom/client'
 import '../../../src/ui/theme/tokens.css'
 import '../../../src/ui/theme/app.css'
@@ -27,7 +28,7 @@ const status: Record<string, ThreadStatus> = { working: { state: 'processing', s
 const reply = 'The photos are sorted, and the twelve without a date are in a folder of their own.'
 const bots = ids.map((id): ListBot => ({ id, name: id === 'plain' ? 'Fern' : title, description: '', look: { colour: 'teal', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: new Date(at).toISOString(), last: { text: reply, at: new Date(when(id)).toISOString(), author: 'bot' }, lastReply: reply }))
 const computers: Record<string, RowComputer> = { plain: { name: 'Office PC', system: 'windows' }, offline: { name: long, system: 'mac', offline: true }, needs: { name: long }, working: { name: 'Attic', system: 'linux' } }
-const lists = { projects: [{ id: 'p', name: 'Photo archive of the whole family', order: 0, pinned: false }], threads, chats: [], bots, status, receivedAt: 0 }
+const lists = { projects: [{ id: 'p', name: 'Photo archive of the whole family', order: 0, pinned: false }], threads: params.has('hidden') ? threads.map((one) => ({ ...one, hide: { mode: 'until_reply' as const } })) : threads, chats: [], bots, status, receivedAt: 0 }
 const nothing = () => {}
 const list = (tab: 'threads' | 'chats') => (
   <Sidebar lists={lists} tab={tab} order="recent" {...(params.has('alone') ? {} : { computerOf: (id: string) => computers[id] })} onOpenThread={nothing} onOpenChat={nothing} onOpenBot={nothing} onThreadOptions={nothing} />

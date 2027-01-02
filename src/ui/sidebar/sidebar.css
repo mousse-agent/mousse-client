@@ -165,9 +165,12 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 /* The project, in a resting bot's words, with what the thread does now beside it and its small marks at the end. */
 .m-sb-card__detail { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .m-sb-card__project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-sb-card__working { flex: none; color: var(--accent-text); font-variant-numeric: tabular-nums; }
-.m-sb-card__secret { flex: none; color: var(--status-waiting); }
-.m-sb-card__hidden { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+/* Where the line is too narrow for both, these words give way first, down to a few letters, so the project can be read. */
+.m-sb-card__now { flex: 0 4 auto; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-sb-card__now > * + * { margin-left: 8px; }
+.m-sb-card__working { color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.m-sb-card__secret { color: var(--status-waiting); }
+.m-sb-card__hidden .mousse-icon { margin-right: 4px; vertical-align: -2px; }
 .m-sb-card__end { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; color: var(--m-text-muted); }
 .m-sb-card__end:empty { display: none; }
 .m-sb-card__provider { display: inline-flex; }

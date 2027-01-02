@@ -27,7 +27,7 @@ describe('sidebar', () => {
       // A working thread is in the Working section, which starts closed.
       fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
       const working = screen.getByText('Phone app redesign').closest('button')!
-      expect(within(working).getByLabelText('Working')).toBeInTheDocument()
+      expect(within(working).getByLabelText(/^Working/)).toBeInTheDocument()
       expect(within(screen.getByText('Relay reconnect backoff').closest('button')!).getByLabelText('Done')).toBeInTheDocument()
       // An open secret request wins over a plain Waiting, in words on the card.
       const secret = screen.getByText('Fetch extra Kokoro voices on first use').closest('button')!
@@ -86,7 +86,7 @@ describe('sidebar', () => {
       // At work, it folds into the Working section; once done, it is back among the others.
       fireEvent.click(await screen.findByRole('button', { name: /^Working · / }))
       const card = () => screen.getByText('Landing page copy').closest('button')!
-      await waitFor(() => expect(within(card()).getByLabelText('Working')).toBeInTheDocument())
+      await waitFor(() => expect(within(card()).getByLabelText(/^Working/)).toBeInTheDocument())
       expect(card().closest('.m-sb-section')).not.toBeNull()
       await waitFor(() => expect(within(card()).getByLabelText('Done')).toBeInTheDocument(), { timeout: 4000 })
       expect(card().closest('.m-sb-section')).toBeNull()
@@ -195,7 +195,7 @@ describe('sidebar', () => {
         expect(row('Thread 1')).toHaveTextContent(/^NOThread 1YesterdaynotesOffice PC$/)
         // A working thread's time is that of its last message, as in the other rows; how long it works is in words.
         expect(time(row('Busy thread'))).toBe(botGroupTime(new Date(at(10, 14)).toISOString()))
-        expect(within(row('Busy thread')).getByLabelText('Working')).toBeInTheDocument()
+        expect(within(row('Busy thread')).getByLabelText('Working 3h')).toBeInTheDocument()
         expect(row('Busy thread').querySelector('.m-sb-card__working')).toHaveTextContent('Working 3h')
         expect(row('Thread 0').querySelector('.m-sb-card__working')).toBeNull()
         list.unmount()

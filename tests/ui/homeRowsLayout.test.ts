@@ -54,17 +54,9 @@ describe.skipIf(!ready)('the rows of Home’s Threads and Bots lists', () => {
         }
       }
       const threads = [...document.querySelectorAll<HTMLElement>('.m-sb-card')]
-      const inside = threads.every((row) => {
-        const text = row.querySelector('.m-chat-row__text')!.getBoundingClientRect()
-        return [...row.querySelectorAll('.bot-row-head > *, .m-sb-card__detail > *')].every((part) => {
-          const box = part.getBoundingClientRect()
-          return box.width === 0 || (box.left >= text.left - 0.5 && box.right <= text.right + 0.5)
-        })
-      })
       return {
         threads: threads.map(read('.m-sb-avatar')),
         bots: [...document.querySelectorAll<HTMLElement>('.bot-list-row')].map(read('.bot-face')),
-        inside,
         sideways: document.documentElement.scrollWidth > innerWidth,
       }
     })
@@ -73,14 +65,41 @@ describe.skipIf(!ready)('the rows of Home’s Threads and Bots lists', () => {
   }
 
   it.each([['dark', 320], ['dark', 360], ['dark', 412], ['light', 412], ['dark&alone', 320], ['dark&alone', 412]] as const)('are the same, part for part (%s, %i px)', async (query, width) => {
-    const { threads, bots, inside, sideways } = await measure(width, query)
+    const { threads, bots, sideways } = await measure(width, query)
     expect(threads).toHaveLength(4)
     expect(threads).toEqual(bots)
     expect(threads.map((row) => row.row.height)).toEqual(Array(4).fill(query.includes('alone') ? 72 : 75))
     expect(threads[0]!.face.slice(2)).toEqual([48, 48])
     // Each list has its four kinds of row in the same order, so a row that lost a part is seen.
     expect(threads.map((row) => !!row.offline)).toEqual([false, false, false, !query.includes('alone')])
-    // The marks, the words and the time never cross the row's text.
-    expect({ inside, sideways }).toEqual({ inside: true, sideways: false })
+    expect(sideways).toBe(false)
+  }, 90_000)
+
+  it.each([['dark', 320, 13], ['dark', 320, 17], ['hidden', 320, 13], ['hidden', 320, 17], ['hidden', 412, 13]] as const)('keep the project and every mark in sight where a row says the most (%s, %i px, letters of %i px)', async (query, width, letters) => {
+    const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: 'reduce' })
+    await page.goto(new URL(`tests/fixtures/homeRows/index.html?${query}`, server.resolvedUrls!.local[0]).href)
+    await page.locator('.bot-list-row').nth(3).waitFor({ timeout: 60_000 })
+    if (query === 'hidden') await page.getByRole('button', { name: /^Hidden/ }).click()
+    await page.addStyleTag({ content: `.m-sb-card__detail { font-size: ${letters}px !important }` })
+    await page.evaluate(() => document.fonts.ready)
+    const rows = await page.locator('.m-sb-card').evaluateAll((all) => all.map((row) => {
+      const text = row.querySelector('.m-chat-row__text')!.getBoundingClientRect()
+      /** Each line's parts, from left to right: where one crosses the next, or the end of the line. */
+      const crossed = ['.bot-row-head', '.m-sb-card__detail'].flatMap((line) => {
+        const parts = [...row.querySelectorAll(`${line} > *`)].map((part) => part.getBoundingClientRect()).filter((box) => box.width > 0)
+        return parts.filter((box, index) => box.right > (parts[index + 1]?.left ?? text.right) + 0.5)
+      })
+      const project = row.querySelector<HTMLElement>('.m-sb-card__project')!
+      const end = row.querySelector<HTMLElement>('.m-sb-card__end')!
+      return {
+        crossed: crossed.length,
+        // A few letters of a project's name at least, or all of a short one.
+        project: project.clientWidth >= 48 || project.scrollWidth <= project.clientWidth,
+        says: (row.querySelector('.m-sb-card__now')?.clientWidth ?? 99) >= 48,
+        marks: end.childElementCount === 0 || end.scrollWidth <= end.clientWidth,
+      }
+    }))
+    await page.close()
+    expect(rows).toEqual(Array(4).fill({ crossed: 0, project: true, says: true, marks: true }))
   }, 90_000)
 })
