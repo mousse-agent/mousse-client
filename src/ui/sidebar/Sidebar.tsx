@@ -134,8 +134,8 @@ function CardStatus({ status }: { status?: ThreadStatus }) {
 const STATUS_TONES: Partial<Record<ThreadStatus['state'], string>> = { processing: 'working', waiting: 'working', awaiting_input: 'waiting', completed: 'done', failed: 'error' }
 
 /**
- * A project's picture, 40 round (the native app's row avatar, a step smaller): its icon from the computer, else its
- * initials on its colour, or a folder for a thread in no project. Decorative: the row says the project in words.
+ * A project's picture, 48 round like a bot's face: its icon from the computer, else its initials on its colour, or a
+ * folder for a thread in no project. Decorative: the row says the project in words.
  */
 export function ProjectAvatar({ projectId, name, icon }: { projectId?: string; name?: string; icon?: string }) {
   const [broken, setBroken] = useState<string>()
@@ -153,7 +153,7 @@ export function ProjectAvatar({ projectId, name, icon }: { projectId?: string; n
 /** Which computer a row is on, as the desktop marks a thread of another computer. */
 export interface RowComputer {
   name: string
-  /** What it runs, where the account says; a bot's row draws its icon from it. */
+  /** What it runs, where the account says; the row's icon comes from it. */
   system?: ComputerSystem
   /** The computer cannot be reached; the row comes from the saved lists. */
   offline?: boolean
@@ -179,6 +179,29 @@ function ComputerMark({ computer }: { computer: RowComputer }) {
       <Monitor size={14} strokeWidth={1.5} aria-hidden="true" />
       <span className="m-sb-computer__name">{computer.name}</span>
       {computer.offline && <WifiOff size={14} strokeWidth={1.5} className="m-sb-computer__state" aria-label="Offline" />}
+    </span>
+  )
+}
+
+/** The time at the end of a row's first line, for threads and bots alike: the clock today, then "Yesterday" or the date. */
+function rowTime(at: string | number | undefined, now = new Date()): string {
+  const date = new Date(at || NaN)
+  if (Number.isNaN(date.getTime())) return ''
+  const text = date.toISOString()
+  return date.toDateString() === now.toDateString() ? botGroupTime(text) : botDayLabel(text, now)
+}
+
+/**
+ * The computer a thread or a bot runs on, small and quiet on the row's third line: an icon for what it runs, its name,
+ * and Offline in amber.
+ */
+function RowComputerLine({ id, computer }: { id?: string; computer: RowComputer }) {
+  const Icon = computer.system === 'mac' ? Apple : computer.system === 'windows' ? Windows : Monitor
+  return (
+    <span id={id} className="bot-row-computer" title={`Runs on ${computer.name}`}>
+      <Icon size={12} strokeWidth={1.6} aria-hidden="true" />
+      <span className="bot-row-computer__name">{computer.name}</span>
+      {computer.offline && <span className="bot-row-computer__offline"><WifiOff size={13} strokeWidth={1.6} aria-hidden="true" />Offline</span>}
     </span>
   )
 }
@@ -232,13 +255,14 @@ function PullRequestCount({ entries }: { entries: readonly ThreadPullRequest[] }
   )
 }
 
-const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, status: runStatus, active, last, now, computerName, computerOffline, selected, showHidden = false, actions, hasOptions, holdSelects, swipes }: ThreadRowProps & {
+const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, status: runStatus, active, last, now, computerName, computerSystem, computerOffline, selected, showHidden = false, actions, hasOptions, holdSelects, swipes }: ThreadRowProps & {
   projectName?: string
   /** The project's picture from its computer, when it has one. */
   projectIcon?: string
   now: number
-  /** The computer it runs on, and whether that one can't be reached (`RowComputer`). */
+  /** The computer it runs on, what that one runs, and whether it can't be reached (`RowComputer`). */
   computerName?: string
+  computerSystem?: ComputerSystem
   computerOffline?: boolean
   /** Set while the list is in selection mode: whether this row is picked. A tap then picks or drops it. */
   selected?: boolean
@@ -249,7 +273,7 @@ const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, 
   /** Swiping the row to the left archives or unarchives it. */
   swipes: boolean
 }) {
-  const computer = computerName === undefined ? undefined : { name: computerName, offline: computerOffline }
+  const computer = computerName === undefined ? undefined : { name: computerName, system: computerSystem, offline: computerOffline }
   const onOptions = hasOptions ? () => actions.current.options(thread) : undefined
   const onHoldSelect = holdSelects ? () => actions.current.holdSelect(thread) : undefined
   const onSwipe = swipes ? () => actions.current.swipe(thread) : undefined
@@ -263,18 +287,18 @@ const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, 
   })
   const status = shownStatus(thread, runStatus)
   const swipeLabel = thread.settled ? 'Unarchive' : 'Archive'
-  const since = status?.state === 'processing' ? status.since ?? thread.updatedAt : thread.updatedAt
-  const age = threadAge(since, now)
+  // The time is written as on a bot's row; how long a working thread has been at it stands in words beside its project.
+  const time = rowTime(thread.updatedAt, new Date(now))
+  const working = status?.state === 'processing' ? threadAge(status.since ?? thread.updatedAt, now) : undefined
   const tone = status ? STATUS_TONES[status.state] : undefined
   const secret = !!status?.secret
   const hiddenText = showHidden ? hiddenLabel(thread, 'short', now) : undefined
-  const third = secret || !!computer || !!thread.worktree || !!thread.pullRequests || !!hiddenText
   return (
     <div className="m-sb-swipe" data-thread={thread.id}>
     {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{thread.settled ? <ArchiveRestore size={24} strokeWidth={1.75} /> : <Archive size={24} strokeWidth={1.75} />}</span>}
     <button
       type="button"
-      className={`m-sb-card${active ? ' is-active' : ''}${last ? ' is-last' : ''}${thread.settled ? ' is-settled' : ''}${showHidden ? ' is-hidden' : ''}${selected ? ' is-selected' : ''}${computer?.offline ? ' is-offline' : ''}`}
+      className={`m-sb-card${active ? ' is-active' : ''}${last ? ' is-last' : ''}${thread.settled ? ' is-settled' : ''}${showHidden ? ' is-hidden' : ''}${selected ? ' is-selected' : ''}${computer ? ' has-computer' : ''}`}
       style={swipe.offset > 0 ? { transform: `translateX(${-swipe.offset}px)` } : undefined}
       aria-current={active && !selecting ? 'true' : undefined}
       aria-pressed={selecting ? selected : undefined}
@@ -289,28 +313,30 @@ const ThreadCard = memo(function ThreadCard({ thread, projectName, projectIcon, 
       ) : (
         <ProjectAvatar projectId={thread.projectId} name={projectName} icon={projectIcon} />
       )}
-      <span className="m-sb-card__body">
-        <span className="m-sb-card__meta">
-          <span className="m-sb-card__project">{projectName ?? 'No project'}</span>
-          <span className="m-sb-card__end" data-tone={tone}>
+      {/* A bot's row (BotRow), line for line: the title with its marks and time, the project, then the computer. */}
+      <span className="m-chat-row__text">
+        <span className="bot-row-head">
+          <span className="m-chat-row__name m-sb-card__title">{thread.title}</span>
+          <span className="m-sb-card__marks" data-tone={tone}>
             {thread.unsent && <Clock size={14} strokeWidth={1.5} className="m-sb-card__unsent" aria-label="Not on its computer yet" />}
             {thread.pinned && <Pin size={14} strokeWidth={1.5} className="m-sb-card__pin" aria-label="Pinned" />}
             {thread.muted && <BellOff size={14} strokeWidth={1.5} className="m-sb-card__muted" aria-label="Muted" />}
             <CardStatus status={status} />
-            {age && <span className="m-sb-card__age">{age}</span>}
+          </span>
+          {time && <span className="bot-row-time">{time}</span>}
+        </span>
+        <span className="m-chat-row__preview bot-row-state m-sb-card__detail" data-tone="idle">
+          <span className="m-sb-card__project">{projectName ?? 'No project'}</span>
+          {working && <span className="m-sb-card__working"><span aria-hidden="true">Working</span>{working !== 'now' && ` ${working}`}</span>}
+          {secret && <span className="m-sb-card__secret" aria-hidden="true">{SECRET_WAIT}</span>}
+          {hiddenText && <span className="m-sb-card__hidden"><EyeOff size={13} strokeWidth={1.5} aria-hidden="true" />{hiddenText}</span>}
+          <span className="m-sb-card__end">
+            {thread.worktree && <GitBranch size={14} strokeWidth={1.5} aria-label="Worktree" />}
+            {thread.pullRequests && <PullRequestCount entries={thread.pullRequests} />}
             {thread.provider && <span className="m-sb-card__provider" aria-hidden="true"><ProviderIcon providerId={thread.provider} size={14} /></span>}
           </span>
         </span>
-        <span className="m-sb-card__title">{thread.title}</span>
-        {third && (
-          <span className="m-sb-card__sub">
-            {secret && <span className="m-sb-card__secret" aria-hidden="true">{SECRET_WAIT}</span>}
-            {hiddenText && <span className="m-sb-card__hidden"><EyeOff size={13} strokeWidth={1.5} aria-hidden="true" />{hiddenText}</span>}
-            {computer && <ComputerMark computer={computer} />}
-            {thread.worktree && <span className="m-sb-card__worktree"><GitBranch size={14} strokeWidth={1.5} aria-label="Worktree" /></span>}
-            {thread.pullRequests && <PullRequestCount entries={thread.pullRequests} />}
-          </span>
-        )}
+        {computer && <RowComputerLine computer={computer} />}
       </span>
     </button>
     {!selecting && <OptionsButton thread={thread} onOptions={onOptions} />}
@@ -491,25 +517,7 @@ function FoldableChatHeading({ title, open, onToggle }: { title: string; open: b
   )
 }
 
-function botRowTime(at: string, now = new Date()): string {
-  const date = new Date(at)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toDateString() === now.toDateString() ? botGroupTime(at) : botDayLabel(at, now)
-}
-
 const botActivityAt = (bot: ListBot) => bot.last?.at ?? bot.createdAt
-
-/** The computer a bot runs on, small and quiet under its message: an icon for what it runs, its name, and Offline in amber. */
-function BotComputer({ id, computer }: { id: string; computer: RowComputer }) {
-  const Icon = computer.system === 'mac' ? Apple : computer.system === 'windows' ? Windows : Monitor
-  return (
-    <span id={id} className="bot-row-computer" title={`Runs on ${computer.name}`}>
-      <Icon size={12} strokeWidth={1.6} aria-hidden="true" />
-      <span className="bot-row-computer__name">{computer.name}</span>
-      {computer.offline && <span className="bot-row-computer__offline"><WifiOff size={13} strokeWidth={1.6} aria-hidden="true" />Offline</span>}
-    </span>
-  )
-}
 
 /**
  * A bot's row (#1404, #915): its face (sleeping at full colour when idle), its name, unread count
@@ -528,7 +536,7 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
   const computerId = useId()
   const line = botRowLine(bot, !!computer?.offline)
   const preview = (line.resting || computer?.offline) && bot.lastReply ? bot.lastReply : undefined
-  const time = bot.last ? botRowTime(bot.last.at) : undefined
+  const time = bot.last ? rowTime(bot.last.at) : undefined
   const unread = active ? 0 : bot.unread
   return (
     <>
@@ -562,7 +570,7 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
           <span className="m-chat-row__preview bot-row-state" data-tone={preview ? 'idle' : line.tone}>
             {preview ?? line.text}
           </span>
-          {computer && <BotComputer id={computerId} computer={computer} />}
+          {computer && <RowComputerLine id={computerId} computer={computer} />}
         </span>
       </button>
       {onOptions && (
@@ -763,8 +771,8 @@ export interface SidebarProps {
   /** For lists merged from several computers: the computer of a row, by its id. Rows then name their computer. */
   computerOf?(id: string): RowComputer | undefined
   /**
-   * The computer a thread card names on its third line, even with one computer paired (the native app's row).
-   * Falls back to `computerOf`.
+   * Where a thread runs, also with one computer paired: what its row may change, and whether its status still counts.
+   * Falls back to `computerOf`, which alone says what a row names.
    */
   threadComputerOf?(id: string): RowComputer | undefined
   /** `recent` orders the Threads tab by activity, for merged lists. */
@@ -898,7 +906,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
     swipe: (thread) => onSwipeArchive?.(thread),
   }
   const card = (thread: ListThread, showHidden = false) => {
-    const computer = whereRuns?.(thread.id)
+    const computer = computerOf?.(thread.id)
     const writes = changes(thread.id)
     return <ThreadCard
       key={thread.id}
@@ -910,6 +918,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
       last={isLastThread(lastThread, thread)}
       now={now}
       computerName={computer?.name}
+      computerSystem={computer?.system}
       computerOffline={computer?.offline}
       showHidden={showHidden}
       {...(selection ? { selected: selection.has(thread.id) } : {})}

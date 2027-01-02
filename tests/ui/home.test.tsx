@@ -84,12 +84,12 @@ describe('one thread list', () => {
 
     const studio = screen.getByText('Phone app redesign').closest('button')!
     expect(within(studio).getByText('Studio Mac')).toBeInTheDocument()
-    expect(studio.querySelector('.m-sb-computer')).toHaveAttribute('data-state', 'online')
+    expect(within(studio).queryByText('Offline')).not.toBeInTheDocument()
 
     // Travel laptop is offline: its threads stay listed from the saved lists, marked offline.
     const laptop = screen.getByText('Hotel wifi notes').closest('button')!
     expect(within(laptop).getByText('Travel laptop')).toBeInTheDocument()
-    expect(within(laptop).getByLabelText('Offline')).toBeInTheDocument()
+    expect(within(laptop).getByText('Offline')).toBeInTheDocument()
     // The mark is all there is to say it: no box above the list.
     expect(screen.queryByText(/Showing saved lists/)).not.toBeInTheDocument()
   })
@@ -100,7 +100,7 @@ describe('one thread list', () => {
       .mockResolvedValue([{ nodeId: 'node-laptop', name: 'Travel laptop', kind: 'computer', online: false, enrolled: true }])
     try {
       renderApp({ signedIn: true })
-      expect(within((await screen.findByText('Hotel wifi notes')).closest('button')!).getByLabelText('Offline')).toBeInTheDocument()
+      expect(within((await screen.findByText('Hotel wifi notes')).closest('button')!).getByText('Offline')).toBeInTheDocument()
       expect(screen.queryByText(/is offline/)).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
       expect(screen.getByRole('button', { name: /^notes Travel laptop Offline/ })).toBeInTheDocument()
@@ -120,7 +120,7 @@ describe('one thread list', () => {
     try {
       renderApp({ signedIn: true })
       const row = (await screen.findByText('Hotel wifi notes')).closest('button')!
-      expect(await within(row).findByLabelText('Offline')).toBeInTheDocument()
+      expect(await within(row).findByText('Offline')).toBeInTheDocument()
       expect(screen.queryByText(/too old for this app/)).not.toBeInTheDocument()
 
       fireEvent.click(screen.getByRole('button', { name: 'Settings' }))

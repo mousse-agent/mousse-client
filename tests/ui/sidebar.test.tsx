@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, afterEach, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
-import { chatPreview, hiddenLabel, matchesThreadShow, mergedKey, mergeLists, projectHue, projectInitials, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
+import { chatPreview, hiddenLabel, matchesThreadShow, mergedKey, mergeLists, projectHue, projectInitials, saveGroupByStatus, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
+import { botGroupTime } from '../../src/ui/bots/messageGroups'
 import { ARCHIVED_REFRESH_MS, Sidebar } from '../../src/ui/sidebar/Sidebar'
 import type { ComputerLists } from '../../src/connection/types'
 
@@ -144,7 +145,7 @@ describe('sidebar', () => {
       expect(chatPreview(lists.chats[0])).toBe('1 agent')
     })
 
-    it('names the computer on a thread card even with one computer paired, and leaves chat rows alone', () => {
+    it("names the computer on a thread's row by the rule of every row: with one computer paired, none does", () => {
       const one: ComputerLists = {
         projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
         threads: [{ id: 't', title: 'Only thread', projectId: 'p', createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: false, started: true, pullRequests: [pullRequest(1, 'merged'), pullRequest(2, 'open', { passed: 3, failed: 1, pending: 0, waiting: 0, total: 4 })] }],
@@ -155,15 +156,57 @@ describe('sidebar', () => {
       }
       const where = () => ({ name: 'animatrix-k', offline: false })
       const { unmount } = render(<Sidebar lists={one} tab="threads" order="recent" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+      expect(screen.queryByText(/animatrix-k/)).not.toBeInTheDocument()
       const row = screen.getByText('Only thread').closest('button')!
-      expect(within(row).getByTitle('Runs on animatrix-k')).toHaveTextContent('animatrix-k')
       // The open one, whose checks failed, is what the mark is of.
       const mark = within(row).getByRole('img', { name: '2 pull requests, 1 open, 1 merged, 1 check failed' })
       expect(mark).toHaveTextContent('2')
       expect([...mark.children].map((icon) => (icon as HTMLElement | SVGElement).dataset)).toEqual([{ checks: 'failing' }, { tone: 'passing' }].map((data) => expect.objectContaining(data)))
       unmount()
+      const named = render(<Sidebar lists={one} tab="threads" order="recent" computerOf={where} threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+      expect(within(screen.getByText('Only thread').closest('button')!).getByTitle('Runs on animatrix-k')).toHaveTextContent('animatrix-k')
+      named.unmount()
       render(<Sidebar lists={one} tab="chats" threadComputerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
       expect(screen.queryByText(/animatrix-k/)).not.toBeInTheDocument()
+    })
+
+    it("writes a thread's row as a bot's: title, project, then computer, with the clock today and the day before that", () => {
+      vi.useFakeTimers({ now: new Date(2026, 5, 10, 15, 0) })
+      try {
+        const at = (day: number, hour: number) => new Date(2026, 5, day, hour, 4).getTime()
+        const thread = (id: string, updatedAt: number, title: string) => ({ id, title, projectId: 'p', createdAt: 0, updatedAt, order: 0, pinned: false, settled: false, started: true })
+        const bot = (id: string, when: number, name: string) => ({ id, name, description: '', look: { colour: 'teal', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, last: { text: 'Done.', at: new Date(when).toISOString(), author: 'bot' } }) as unknown as ComputerLists['bots'][number]
+        const times = [at(10, 13), at(9, 13), at(3, 13)]
+        const lists: ComputerLists = {
+          projects: [{ id: 'p', name: 'notes', order: 0, pinned: false }],
+          threads: [...times.map((when, index) => thread(`t${index}`, when, `Thread ${index}`)), thread('busy', at(10, 14), 'Busy thread')],
+          chats: [],
+          bots: times.map((when, index) => bot(`b${index}`, when, `Bot ${index}`)),
+          status: { busy: { state: 'processing', since: at(10, 12) } },
+          receivedAt: 0,
+        }
+        saveGroupByStatus(false)
+        const where = () => ({ name: 'Office PC', system: 'windows' as const })
+        const show = (tab: 'threads' | 'chats') => render(<Sidebar lists={lists} tab={tab} order="recent" computerOf={where} onOpenThread={() => {}} onOpenChat={() => {}} onOpenBot={() => {}} />)
+        const time = (row: HTMLElement) => row.querySelector('.bot-row-time')!.textContent
+        const list = show('threads')
+        const row = (title: string) => screen.getByText(title).closest('button')!
+        const threadTimes = [0, 1, 2].map((index) => time(row(`Thread ${index}`)))
+        expect(row('Thread 1')).toHaveTextContent(/^NOThread 1YesterdaynotesOffice PC$/)
+        // A working thread's time is that of its last message, as in the other rows; how long it works is in words.
+        expect(time(row('Busy thread'))).toBe(botGroupTime(new Date(at(10, 14)).toISOString()))
+        expect(within(row('Busy thread')).getByLabelText('Working')).toBeInTheDocument()
+        expect(row('Busy thread').querySelector('.m-sb-card__working')).toHaveTextContent('Working 3h')
+        expect(row('Thread 0').querySelector('.m-sb-card__working')).toBeNull()
+        list.unmount()
+        show('chats')
+        expect(threadTimes).toEqual([0, 1, 2].map((index) => time(screen.getByRole('button', { name: `Message Bot ${index}` }))))
+        expect(threadTimes[0]).toBe(botGroupTime(new Date(times[0]!).toISOString()))
+        expect(threadTimes[1]).toBe('Yesterday')
+      } finally {
+        saveGroupByStatus(true)
+        vi.useRealTimers()
+      }
     })
 
     it('merges several computers into one list ordered by recent activity, pinned first', () => {
