@@ -115,6 +115,84 @@ describe.skipIf(!ready)('a thread in motion', () => {
     await page.close()
   }, 60_000)
 
+  const reply = (page: Page, text: string, status: 'streaming' | 'done' = 'streaming') => page.evaluate(({ text, status }) => {
+    window.thread.show([{ id: 'q6', role: 'user', kind: 'message', text: 'And now?', createdAt: 1, status: 'done' }, { id: 'reply', role: 'assistant', kind: 'message', text, createdAt: 2, status }], status === 'streaming')
+  }, { text, status })
+
+  it('keeps words of the reply selected as the paragraph they are in is finished', async () => {
+    const page = await open()
+    await reply(page, 'Welcome')
+    await page.waitForTimeout(1_000)
+    await page.evaluate(() => {
+      const words = document.createTreeWalker(document.querySelector('[data-item-id="reply"] .m-md-p')!, NodeFilter.SHOW_TEXT).nextNode()!
+      window.getSelection()!.setBaseAndExtent(words, 0, words, 4)
+    })
+    const more = 'Welcome\n\nHere are several more words and they are coming along. '
+    await reply(page, more)
+    await page.waitForTimeout(1_200)
+    await reply(page, `${more}That is all.`, 'done')
+    await page.waitForTimeout(1_200)
+    expect(await page.evaluate(() => document.querySelector('[data-item-id="reply"] .m-tl-assistant__text')!.textContent)).toContain('That is all.')
+    expect(await page.evaluate(() => window.getSelection()!.toString())).toBe('Welc')
+    await page.close()
+  }, 60_000)
+
+  it('stops where it is while it rises as words are selected, and goes on once they are let go', async () => {
+    const page = await open()
+    await page.evaluate(() => window.thread.show([{ id: 'q6', role: 'user', kind: 'message', text: 'And now?', createdAt: 1, status: 'done' }], true))
+    await page.waitForTimeout(300)
+    // Words are selected once it has started to rise by a line, and a moment later so much as the view does not move.
+    const rising = page.evaluate(async () => {
+      const top = () => document.querySelector('[data-item-id="a5"]')!.getBoundingClientRect().top
+      const drawn = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))
+      let left = 0
+      while (left < 15) {
+        await drawn()
+        left = document.querySelector('.m-tl')!.getAnimations().length ? new DOMMatrix(getComputedStyle(document.querySelector('.m-tl')!).transform).f + parseFloat(getComputedStyle(document.querySelector('.m-tl')!).translate.split(' ')[1] ?? '0') : 0
+      }
+      const before = top()
+      window.getSelection()!.selectAllChildren(document.querySelector('[data-item-id="a5"] .m-md-p')!)
+      await drawn()
+      await drawn()
+      const tops: number[] = []
+      for (const until = performance.now() + 900; performance.now() < until;) { await drawn(); tops.push(top()) }
+      return { left, before, highest: Math.min(...tops), lowest: Math.max(...tops) }
+    })
+    await write(page, 120, 30, 120)
+    const { left, before, highest, lowest } = await rising
+    expect(lowest - highest).toBeLessThan(0.1)
+    // Not where it was going, and not back where it came from.
+    expect(before - highest).toBeLessThan(left / 2)
+    expect(lowest - before).toBeLessThan(1)
+    expect(await page.evaluate(() => window.getSelection()!.toString().length)).toBeGreaterThan(100)
+    await watch(page)
+    await page.evaluate(() => window.getSelection()!.removeAllRanges())
+    await page.waitForTimeout(1_200)
+    const frames = await framesOf(page)
+    expect(lowest - frames.at(-1)!.y).toBeGreaterThan(left / 3)
+    expect(frames[0]!.y).toBeLessThan(lowest + 1)
+    expect(await fromEnd(page)).toBe(0)
+    expect(await page.evaluate(() => document.querySelector('.m-tl')!.getAnimations().length)).toBe(0)
+    await page.close()
+  }, 60_000)
+
+  it('never cuts a character in two as the mark around its words closes', async () => {
+    const page = await open()
+    await reply(page, '**ab')
+    await page.waitForTimeout(1_000)
+    await reply(page, '**abc\u{1F600}** ', 'done')
+    await page.waitForTimeout(1_200)
+    const pieces = await page.evaluate(() => {
+      const words = document.createTreeWalker(document.querySelector('[data-item-id="reply"] .m-md-p')!, NodeFilter.SHOW_TEXT)
+      const list: string[] = []
+      while (words.nextNode()) list.push((words.currentNode as Text).data)
+      return list
+    })
+    expect(pieces.join('').trim()).toBe('abc\u{1F600}')
+    expect(pieces.filter((piece) => /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(piece))).toEqual([])
+    await page.close()
+  }, 60_000)
+
   it('pops a message in as it is sent, and the copy that takes its place goes on from there', async () => {
     const page = await open()
     await watch(page)

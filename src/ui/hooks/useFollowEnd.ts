@@ -189,6 +189,7 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     missed.current = false
     const inner = content.current
     const gliding = glider.current!
+    gliding.hold(false)
     const folds = glidesIn(element)
     // Only the rows glide, not what stands under them (the messages that wait).
     const rows = inner && !folds ? inner.querySelector<HTMLElement>(':scope > .m-tl') ?? inner : undefined
@@ -262,7 +263,9 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     element.addEventListener(PULLED_EVENT, onPulled)
     const onSelection = () => {
       letGo.current = false
-      if (!missed.current || selectsIn(element)) return
+      const held = selectsIn(element)
+      glider.current!.hold(held)
+      if (held || !missed.current) return
       glider.current!.ask(SENT_WAY)
       land()
     }

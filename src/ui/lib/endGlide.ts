@@ -51,6 +51,16 @@ export class EndGlide {
     this.playing = { animation, from }
   }
 
+  /** Keeps the rows where they are drawn now; `false` lets them go on from there. */
+  hold(on: boolean): void {
+    const animation = this.playing?.animation
+    if (on && animation?.playState === 'running') animation.pause()
+    if (on || animation?.playState !== 'paused') return
+    // One that was held as it ended would start over.
+    if (this.below > 0) animation.play()
+    else this.stop()
+  }
+
   stop(): void {
     this.playing?.animation.cancel()
     this.playing = undefined

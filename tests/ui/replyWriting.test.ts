@@ -112,6 +112,20 @@ describe('a reply written out', () => {
     expect(shows.at(-1)!.text).toBe(after)
   })
 
+  it('keeps no more of what came than it still needs, however fast and long the reply', () => {
+    const line = `${prose(805).trim()}.\n`
+    for (const [size, every] of [[line.length, 410], [line.length, 100], [60, 16]] as const) {
+      const came = pieces(line.repeat(size === 60 ? 20 : 120), size, every)
+      const writer = new ReplyWriter(came[0]!.text, 0)
+      let most = 0
+      const noted = came.map((entry) => ({ ...entry, get arriving() { most = Math.max(most, writer['came'].length); return true } }))
+      const shows = play(writer, noted, { until: came.at(-1)!.at + 2_000 })
+      expect(shows.at(-1)!.text).toBe(came.at(-1)!.text)
+      // What came within the time all of it is due, at most.
+      expect(most, `${size} characters every ${every} ms`).toBeLessThan(700 / every + 3)
+    }
+  })
+
   it('writes out what is left within the limit once the reply ended', () => {
     const text = prose(300)
     const shows = play(new ReplyWriter('The ', 0), [{ at: 10, text, arriving: false }], { until: 3_000 })

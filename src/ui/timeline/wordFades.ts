@@ -17,8 +17,8 @@ interface Fading {
   source: Token
   /** `source` with its words marked. The same object while nothing in it changed, so it is not drawn again. */
   drawn: Token
-  /** How many characters of the block showed. */
-  length: number
+  /** The text it shows, code spans and all. */
+  shown: string
   steps: Step[]
 }
 export interface WordFades {
@@ -28,32 +28,57 @@ export interface WordFades {
   blocks: Map<number, Fading>
 }
 
-const isWords = (token: Token): token is Tokens.Text => token.type === 'text' && typeof (token as Tokens.Text).text === 'string'
+/** What each token in `block` shows, in the order `mapTokens` reads them: nothing for one that is not words or code. */
+function textsOf(block: Token, words: (text: string) => string): string[] {
+  const texts: string[] = []
+  mapTokens([block], (token) => {
+    texts.push(token.type === 'text' ? words((token as Tokens.Text).text) : token.type === 'codespan' ? (token as Tokens.Codespan).text : '')
+    return token
+  })
+  return texts
+}
 
-/** The block with the words of `steps` marked, and how many characters it shows. `words`: a text token's as they show. */
-function mark(block: Token, steps: readonly Step[], now: number, words: (text: string) => string): { drawn: Token; length: number } {
-  let length = 0
+/** `block` with the words of `steps` marked. */
+function mark(block: Token, texts: readonly string[], steps: readonly Step[], now: number): Token {
+  let start = 0
+  let read = 0
   const [drawn] = mapTokens([block], (token) => {
-    const start = length
+    const text = texts[read++]!
+    const first = start
+    start += text.length
     if (token.type === 'codespan') {
-      length += (token as Tokens.Codespan).text.length
-      const step = steps.filter(({ from }) => from <= start).at(-1)
+      const step = steps.filter(({ from }) => from <= first).at(-1)
       return step ? { ...token, fresh: step.at === now } as FadingCode : token
     }
-    if (!isWords(token)) return token
-    const text = words(token.text)
-    length += text.length
-    const at = (from: number) => Math.min(Math.max(from - start, 0), text.length)
+    if (token.type !== 'text') return token
+    const at = (from: number) => Math.min(Math.max(from - first, 0), text.length)
     return {
       ...token,
       stands: text.slice(0, steps.length ? at(steps[0]!.from) : undefined),
       steps: steps.flatMap((step, index) => {
         const part = text.slice(at(step.from), index + 1 < steps.length ? at(steps[index + 1]!.from) : undefined)
-        return part ? [{ from: Math.max(step.from, start), text: part, fresh: step.at === now }] : []
+        return part ? [{ from: Math.max(step.from, first), text: part, fresh: step.at === now }] : []
       }),
     } as FadingText
   })
-  return { drawn: drawn!, length }
+  return drawn!
+}
+
+/** Where place `at` of `before` is in `shown`, which has lost marks that only now turn out to be syntax (`**` that closes). */
+function placeIn(shown: string, before: string, at: number): number {
+  let place = 0
+  for (let index = 0; index < at; index++) if (before[index] === shown[place]) place += 1
+  return place
+}
+
+let letters: Intl.Segmenter | undefined
+/** The first place from `at` on that is not inside a character: an emoji, a flag or a letter with its accents can be several. */
+function between(text: string, at: number): number {
+  // None of what goes on with a character is before the accents (U+0300).
+  if (at >= text.length || text.charCodeAt(at) < 0x300) return at
+  letters ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  const { index, segment } = letters.segment(text).containing(at)!
+  return index === at ? at : index + segment.length
 }
 
 /**
@@ -70,11 +95,15 @@ export function fadeWords(tokens: Token[], lastContent: number, last: WordFades 
     let steps = (before?.steps ?? []).filter(({ at }) => hold || now - at < WORD_FADE_MS)
     let fading = before
     if (before?.source !== source) {
-      if (before && !still) steps.push({ from: before.length, at: now })
-      const marked = mark(source, steps, now, words)
-      steps = steps.filter(({ from }) => from < marked.length)
-      fading = { source, steps, ...marked }
-    } else if (index !== lastContent && !steps.length) continue // Finished, and all its words stand: plain text again.
+      const texts = textsOf(source, words)
+      const shown = texts.join('')
+      if (before) {
+        if (!still) steps.push({ from: before.shown.length, at: now })
+        const grew = shown.startsWith(before.shown)
+        steps = steps.map(({ from, at }) => ({ from: between(shown, grew ? from : placeIn(shown, before.shown, from)), at })).filter(({ from }) => from < shown.length)
+      }
+      fading = { source, drawn: mark(source, texts, steps, now), shown, steps }
+    } else if (index !== lastContent && !steps.length && !hold) continue // Finished, and all its words stand: plain text again.
     blocks.set(index, fading!)
     drawn[index] = fading!.drawn
   }

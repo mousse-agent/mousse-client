@@ -70,8 +70,8 @@ export class ReplyWriter {
         this.line = 0
         this.fence = undefined
       }
+      if (text.length < this.text.length) for (const part of this.came) part.to = Math.min(part.to, text.length)
       this.text = text
-      this.came = this.came.map(({ to, at }) => ({ to: Math.min(to, text.length), at }))
       if (!(this.came.at(-1)?.to === text.length)) this.came.push({ to: text.length, at: now })
     }
     if (stands) this.stand()
@@ -99,6 +99,7 @@ export class ReplyWriter {
   }
 
   private write(now: number, passed: number): void {
+    while (this.came[0] && this.came[0].to <= this.at) this.came.shift()
     const end = this.end(now)
     if (this.burst === undefined && end - this.shown > BURST) this.burst = -Infinity
     if (this.burst !== undefined) {
@@ -112,7 +113,6 @@ export class ReplyWriter {
         return
       }
     }
-    while (this.came[0] && this.came[0].to <= this.at) this.came.shift()
     // Only a part that waits for its rest.
     if (end <= this.shown) return void (this.at = this.shown)
     let speed = SLOWEST
