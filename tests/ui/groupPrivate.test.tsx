@@ -84,6 +84,25 @@ describe('the lock', () => {
     expect(lock().getAttribute('aria-pressed')).toBe('false')
   })
 
+  it('warns of a key again when the box opens to the channel, though one was sent privately', async () => {
+    const KEY = `sk-${'A'.repeat(48)}`
+    const { sent } = setup()
+    await lockFor(/^Scout/)
+    write(KEY)
+    fireEvent.click(screen.getByRole('button', { name: 'Send as is' }))
+    const conversation = within(await page())
+    expect(sent('groups.private.start')).toEqual([expect.objectContaining({ text: KEY })])
+    // A conversation of its own has its own box, and warns there too.
+    fireEvent.change(conversation.getByRole('textbox', { name: 'Message' }), { target: { value: KEY } })
+    expect(conversation.getByTestId('key-hint')).toHaveTextContent('Whoever reads this message can use it.')
+    fireEvent.change(conversation.getByRole('textbox', { name: 'Message' }), { target: { value: '' } })
+    fireEvent.click(conversation.getByRole('button', { name: 'Back' }))
+    write(KEY)
+    expect(screen.getByTestId('key-hint')).toBeVisible()
+    write('')
+    localStorage.clear()
+  })
+
   it('sends files to the channel only: locked, it says so and keeps them, and nothing goes', async () => {
     const { sent, calls } = setup({ files: [] })
     await screen.findByText('They look lovely.')

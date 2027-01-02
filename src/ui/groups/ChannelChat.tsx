@@ -39,6 +39,7 @@ import { useChannelReactions, type RowReactions } from './MessageReactions'
 import type { Directory } from './useGroups'
 import { useKeptPlace } from './useKeptPlace'
 import { deviceNetworkSignals } from '../../connection/networkSignals'
+import { groupKeyChat } from '../lib/keyHint'
 import { bringInView, lightUp } from '../lib/lightUp'
 import { showToast } from '../toast/toastStore'
 import { chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, toldGroupAnswered } from '../../connection/groupsCache'
@@ -593,6 +594,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
   // A message to the channel goes past 16 KiB only where the Group takes longer ones. A private one keeps the cap: its
   // server can't see into it to spare an older reader.
   const long = () => !secret.locked && longBody?.() === true
+  const keyHint = useMemo(() => ({ chat: groupKeyChat(box, secret.locked), shared: true }), [box, secret.locked])
   const tooLong = !messageText(text, long()) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
   const drafted = useLockedDraft({
     directory: privacy?.directory, features: privacy?.features, groupId, channelId, slot: box, empty: !text,
@@ -898,6 +900,7 @@ function ChatPane({ chat, speech, at, lead, placeholder, onTop, about, replies, 
             } }}
             onSend={(words, extras) => typed.sent(sendNow(words, extras))}
             onStop={noop}
+            keyHint={keyHint}
             oneRow
             away={!!edit}
           />

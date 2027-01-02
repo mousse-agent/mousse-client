@@ -30,6 +30,41 @@ it('shows the history with member names', async () => {
   expect(request).toHaveBeenCalledWith('groups.open', { groupId: 'atlas', channelId: 'd' })
 })
 
+describe('a key in the box', () => {
+  const KEY = `sk-${'A'.repeat(48)}`
+  const hint = () => screen.queryByTestId('key-hint')
+  const write = async (value: string) => fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value } })
+  afterEach(() => localStorage.clear())
+
+  it('says who could use it, and takes it out or sends it: nothing here keeps it', async () => {
+    const request = vi.fn().mockResolvedValueOnce(page([])).mockImplementation(async (method: string, input: { clientMessageId: string }) => {
+      if (method === 'groups.send') return { groupId: 'atlas', channelId: 'd', clientMessageId: input.clientMessageId, messageId: 'm3', sequence: '3' }
+      return page([])
+    })
+    open(request)
+    await write(`Use ${KEY} for the printer`)
+    expect(hint()).toHaveTextContent('Looks like a key. Whoever reads this message can use it.')
+    expect(within(hint()!).getAllByRole('button').map(button => button.textContent)).toEqual(['Remove it', 'Send as is'])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove it' }))
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Use  for the printer')
+    expect(hint()).toBeNull()
+
+    await write(KEY)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send as is' })) })
+    expect(request.mock.calls.find(([method]) => method === 'groups.send')![1]).toMatchObject({ text: KEY })
+    // Said once in this channel.
+    await write(KEY)
+    expect(hint()).toBeNull()
+  })
+
+  it('keeps warning while nothing can be sent', async () => {
+    open(vi.fn().mockResolvedValue(page([])), false)
+    await write(KEY)
+    expect(screen.getByRole('button', { name: 'Send as is' })).toBeDisabled()
+    expect(hint()).not.toBeNull()
+  })
+})
+
 it('retries a failed send with the same client message ID and text', async () => {
   const request = vi.fn()
     .mockResolvedValueOnce(page([]))

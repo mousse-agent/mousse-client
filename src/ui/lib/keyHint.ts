@@ -18,6 +18,12 @@ export const threadKeyChat = (nodeId: string, threadId: string): string => `${no
 /** A bot's chat, for remembering Send as is. */
 export const botKeyChat = (nodeId: string, botId: string): string => `${nodeId}:bot:${botId}`
 
+/**
+ * A Group box, for remembering Send as is. One for itself while it is private: sending a key to a few people says
+ * nothing about sending one to the channel.
+ */
+export const groupKeyChat = (box: string, isPrivate = false): string => `group:${isPrivate ? 'private:' : ''}${box}`
+
 /** Whether Send as is was chosen in this chat on this device. */
 export function sentAsIs(chat: string): boolean {
   try {

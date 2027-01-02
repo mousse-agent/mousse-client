@@ -286,16 +286,18 @@ export interface ComposerProps {
   accessory?: ReactNode
   /** Kept true while taking the box away would interrupt the person: recording, choosing emoji or files, or a note to read. */
   inUse?: { current: boolean }
-  /** "Looks like a key." under the box when the draft holds a key or token (a thread's and a bot chat's). */
+  /** "Looks like a key." under the box when the draft holds a key or token. */
   keyHint?: ComposerKeyHint
 }
 
 /** What the key hint needs: the chat Send as is is remembered for, and Save as secret where the computer offers it. */
 export interface ComposerKeyHint {
-  /** This chat on this computer (`threadKeyChat`, `botKeyChat`). */
+  /** This chat on this computer (`threadKeyChat`, `botKeyChat`, `groupKeyChat`). */
   chat: string
   /** Keeps the key (as pasted) as a secret; without it the hint offers Send as is only. Never rejects with the value in its words. */
   save?(value: string, name: string): Promise<KeySaveResult>
+  /** Other people read this chat (a Group), so there is nowhere private to keep a key: the hint says who could use it, and offers to take it out. */
+  shared?: boolean
 }
 
 /** Whom a message box can name. The same object for as long as it is about the same names. */
@@ -438,6 +440,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       const words = withoutSecret(withoutSecret(result.message, span), pastedSecretValue(span))
       setKeyError(pastedSecretShape(words) ? SECRET_NOT_SAVED : words)
     }
+  }
+  const removeKey = () => {
+    if (!keyShape) return
+    const key = text.slice(keyShape.start, keyShape.end)
+    setText((current) => current.split(key).join(''))
   }
   // The emoji panel takes the keyboard's place under the composer. 'leaving': the keyboard is coming back into its
   // space, and the panel stays (shrinking as the keyboard rises) until it is up, so the composer does not jump.
@@ -2064,13 +2071,17 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         <div className="m-composer__note m-composer__note--info m-composer__key-hint" role="status" data-testid="key-hint">
           <Lock size={16} aria-hidden="true" />
           {/* As on the desktop, a refusal takes the words' place. */}
-          <p className="m-composer__key-hint-words">{keyError ?? 'Looks like a key.'}</p>
+          <p className="m-composer__key-hint-words">{keyError ?? (keyHint?.shared ? 'Looks like a key. Whoever reads this message can use it.' : 'Looks like a key.')}</p>
           {/* The two buttons stay together: beside the words where they fit, else on the next line at the right. */}
           <div className="m-composer__key-hint-actions">
             {keyHint?.save && (
               <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { void saveKey() }}>Save as secret</button>
             )}
-            <button type="button" className="m-composer__note-action" disabled={keySaving} onPointerDown={(event) => event.preventDefault()} onClick={() => { sendAsIs(); void submit() }}>Send as is</button>
+            {keyHint?.shared && (
+              <button type="button" className="m-composer__note-action" onPointerDown={(event) => event.preventDefault()} onClick={removeKey}>Remove it</button>
+            )}
+            {/* Where nothing can be sent now, the hint stays: nothing was chosen yet. */}
+            <button type="button" className="m-composer__note-action" disabled={keySaving || (keyHint?.shared && !canSend)} onPointerDown={(event) => event.preventDefault()} onClick={() => { sendAsIs(); void submit() }}>{saves ? 'Save as is' : 'Send as is'}</button>
           </div>
         </div>
       )}
