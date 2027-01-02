@@ -2,6 +2,7 @@
 // changes. The phone is not told: no notification comes, so its words say where the news is.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { gitHubMessage, type GitHubApi, type GitHubTarget } from '../../connection/github'
+import type { PullRequestIdentity } from '../../github/types'
 import type { PullRequestWatch, PullRequestWatchEnd, PullRequestWatchMode } from '../../github/watch'
 import { Bell, Check } from '../components/icons'
 import { IconButton, ListRow, Notice, Spinner } from '../components/primitives'
@@ -43,6 +44,12 @@ export function watchLine({ state, paused, nextCheckAt, ended }: PullRequestWatc
   return state === 'ended' && ended ? (ENDS[ended] ? `Ended: ${ENDS[ended]}` : 'Ended') : undefined
 }
 
+const DONE: Record<PullRequestWatchMode, string> = { off: 'was turned off', notify: 'was set to Tell me', wake: 'was set to Wake the agent' }
+
+/** What a choice did for the pull request the thread had moved to: by its repository too when that is another one. */
+const movedLine = (to: PullRequestIdentity, { nameWithOwner }: GitHubTarget, mode: PullRequestWatchMode): string =>
+  `The thread follows ${to.nameWithOwner.toLowerCase() === nameWithOwner.toLowerCase() ? '' : to.nameWithOwner}#${to.number} now. Its bell ${DONE[mode]}.`
+
 /** Once a check is due the open sheet asks how it went: after this long, then twice as long each time, up to the limit. */
 const ASK_AGAIN_MS = 2_000
 const ASK_LIMIT_MS = 30_000
@@ -72,12 +79,17 @@ function useWatch(api: GitHubApi, threadId: string, { host, nameWithOwner, numbe
     return () => { live.current = false; off() }
   }, [api, threadId, ask])
   const set = useCallback(async (mode: PullRequestWatchMode) => {
-    const next = await api.setWatch(threadId, { host, nameWithOwner, number }, mode)
+    const target = { host, nameWithOwner, number }
+    const next = await api.setWatch(threadId, target, mode)
+    // Said on whatever shows by now: it is not what was chosen.
+    if (!next) showToast({ message: 'This thread is linked to another pull request now, so nothing was changed.' })
+    else if (next.instead) showToast({ message: movedLine(next.instead, target, mode) })
     if (!live.current) return
     heard.current = asked.current
     setWatch(next)
-    if (!next) showToast({ message: 'This thread is linked to another pull request now, so nothing was changed.' })
-  }, [api, threadId, host, nameWithOwner, number])
+    // Whether this one can still be watched from here is not in that answer.
+    if (next?.instead) void ask()
+  }, [api, threadId, host, nameWithOwner, number, ask])
   return { watch, ask, set }
 }
 

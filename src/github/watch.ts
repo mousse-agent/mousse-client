@@ -19,6 +19,8 @@ export interface PullRequestWatch {
   ended?: PullRequestWatchEnd
   /** The pull request the thread watches in place of this one. */
   other?: number
+  /** On the answer to a choice: the thread had moved to this pull request, so the choice was made for it instead. */
+  instead?: PullRequestIdentity
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)

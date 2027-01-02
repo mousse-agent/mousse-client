@@ -9,6 +9,7 @@ import { FakeGitHub } from '../../src/ui/dev/fakeGitHub'
 import { forgetOpenPullRequests, useOpenPullRequests } from '../../src/ui/github/useOpenPullRequests'
 import { forgetPages } from '../../src/ui/github/usePage'
 import { WatchButton, watchLine } from '../../src/ui/github/Watch'
+import { currentToasts } from '../../src/ui/toast/toastStore'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => {
@@ -137,9 +138,9 @@ describe('the kept list of open pull requests', () => {
   const held = () => {
     const answers: Array<(number: number) => Promise<void>> = []
     const api = { openPullRequests: () => new Promise((resolve) => { answers.push(async (number) => { await act(async () => resolve(entry(number))) }) }) } as unknown as GitHubApi
-    const mount = () => renderHook(() => useOpenPullRequests(api, 'node-a', 'p1'))
+    const mount = (nodeId = 'node-a') => renderHook(() => useOpenPullRequests(api, nodeId, 'p1'))
     /** What one that opens now shows before its own read is answered. */
-    const kept = () => { const { result, unmount } = mount(); const numbers = result.current.list?.map(({ number }) => number); unmount(); return numbers }
+    const kept = (nodeId?: string) => { const { result, unmount } = mount(nodeId); const numbers = result.current.list?.map(({ number }) => number); unmount(); return numbers }
     return { answers, mount, kept }
   }
 
@@ -162,6 +163,16 @@ describe('the kept list of open pull requests', () => {
     mount()
     await answers.at(-1)!(2)
     expect(kept()).toEqual([2])
+  })
+
+  it('takes the answer of another computer that was under way then', async () => {
+    const { answers, mount, kept } = held()
+    mount()
+    mount('node-b')
+    forgetOpenPullRequests('node-a')
+    await answers[0]!(1)
+    await answers[1]!(2)
+    expect([kept(), kept('node-b')]).toEqual([undefined, [2]])
   })
 })
 
@@ -220,6 +231,33 @@ describe('the bell of a pull request', () => {
     const { rerender, unmount } = render(at(7))
     return { turnTo: (number: number) => rerender(at(number)), unmount }
   }
+
+  it('says when a choice was made for the one the thread had moved to, also once the page is gone', async () => {
+    const said = () => currentToasts().map(({ message }) => message)
+    const moved = (instead: ReturnType<typeof target>, was: PullRequestWatch, now: PullRequestWatch | undefined) => {
+      let set = false
+      let answer: () => void = () => undefined
+      const shown = show({ watch: async () => (set ? now : was), setWatch: () => new Promise((resolve) => { answer = () => { set = true; resolve({ ...OFF, instead }) } }) })
+      return { ...shown, answer: () => act(async () => answer()) }
+    }
+    const pick = (name: RegExp) => fireEvent.click(within(sheet()).getByRole('radio', { name }))
+    const off = moved(target(431), { mode: 'wake', state: 'watching' }, { ...OFF, other: 431 })
+    fireEvent.click(await bell('Watching: wakes the agent when it changes'))
+    pick(/^Off/)
+    await off.answer()
+    expect(said()[0]).toBe('The thread follows #431 now. Its bell was turned off.')
+    // How things stand is read again.
+    expect(sheet()).toHaveTextContent('This thread watches #431 now.')
+    off.unmount()
+    for (const [name, words] of [[/^Tell me/, 'was set to Tell me'], [/^Wake/, 'was set to Wake the agent']] as const) {
+      const on = moved({ ...target(7), nameWithOwner: 'acme/kitchen' }, OFF, undefined)
+      fireEvent.click(await bell())
+      pick(name)
+      on.unmount()
+      await on.answer()
+      expect(said()[0]).toBe(`The thread follows acme/kitchen#7 now. Its bell ${words}.`)
+    }
+  })
 
   it('keeps what was set for one pull request off the next one the page shows', async () => {
     let wrote: (watch: PullRequestWatch) => void = () => undefined

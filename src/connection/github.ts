@@ -209,11 +209,13 @@ export class SessionGitHub implements GitHubApi {
       return this.watch(threadId, target)
     }
     // A small gap is left: the link can move between that read and this call. Off, and one of another repository, then act
-    // on the pull request it moved to; an own one is linked back, unless it moved to the same number elsewhere.
+    // on the pull request it moved to; an own one is linked back, unless it moved to the same number elsewhere. The answer
+    // has the thread as it was then, so that is known and said (`instead`).
     const params = { threadId, watch: mode, ...(own ? { number: target.number } : {}) }
     const answer = await routedRead(this.link, 'pullRequests.watch', params, { idem: crypto.randomUUID() })
     const now = threadLink(answer.thread)
-    return watchOf(part(answer, 'status', (value) => typeof value.mode === 'string'), now, now !== undefined && same(now, target))
+    const here = now !== undefined && same(now, target)
+    return { ...watchOf(part(answer, 'status', (value) => typeof value.mode === 'string'), now, here), ...(now && !here ? { instead: now } : {}) }
   }
 
   onWatch(threadId: string, listener: (news: boolean) => void): () => void {
