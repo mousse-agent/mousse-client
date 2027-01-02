@@ -20,12 +20,13 @@ function play(writer: ReplyWriter, came: Came[], { from = 0, until, drawing = 20
       const before = writer.shown
       writer.take(text, arriving, stands, now)
       if (writer.shown !== before) shows.push({ at: now, text: text.slice(0, writer.shown), stood: writer.stood })
-      next = Math.min(next ?? Infinity, now + 30)
+      next = Math.min(next ?? Infinity, now + writer.pause)
     }
     if (next === undefined || now < next || (asleep && now >= asleep.from && now < asleep.to)) continue
     const before = writer.shown
     const wait = writer.step(now)
-    next = wait === undefined ? undefined : now + wait + (writer.shown > before ? drawing : 0)
+    // As ReplyText.tsx does: once the last step is drawn, and not sooner than the writer's pause.
+    next = wait === undefined ? undefined : now + (writer.shown > before ? Math.max(drawing, writer.pause) : wait)
     if (writer.shown !== before) shows.push({ at: now + drawing, text: text.slice(0, writer.shown), stood: writer.stood })
   }
   return shows
@@ -66,6 +67,17 @@ describe('a reply written out', () => {
       expect(longest(came, shows, 0), `${size} characters every ${every} ms`).toBeLessThanOrEqual(600 + drawing + 60)
       for (const [index, show] of shows.entries()) if (index) expect(show.text.startsWith(shows[index - 1]!.text)).toBe(true)
     }
+  })
+
+  it('takes fewer steps, of a few words each, the faster it goes', () => {
+    const stepsOf = (size: number, every: number) => {
+      const came = pieces(prose((size * 3_000) / every), size, every)
+      return play(new ReplyWriter(came[0]!.text, 0), came, { until: 3_000 }).filter(({ at }) => at > 1_000).length / 2
+    }
+    // Words that come one by one show one by one.
+    expect(stepsOf(6, 50)).toBeGreaterThan(15)
+    expect(stepsOf(6, 16)).toBeGreaterThan(14)
+    expect(stepsOf(6, 16)).toBeLessThanOrEqual(20)
   })
 
   it('starts with its first word at once', () => {

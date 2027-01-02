@@ -3,8 +3,10 @@
 // even speed at which all of it still shows within about 0.7 s of coming. So much at once that nobody reads it as it
 // comes (`BURST`) shows by finished lines instead. ReplyText.tsx draws what this says to show, one step after the other.
 
-/** The shortest time between two steps. */
-export const STEP_MS = 30
+/** The shortest time between two steps: this, and up to `FAST_STEP_MS` the faster the words go. */
+const STEP_MS = 30
+/** So fast that each step is a few words anyway, fewer of them look the same and cost the phone less. */
+const FAST_STEP_MS = 50
 /** Every character is due a step before this long after it came: with the time drawing it takes, within about 0.7 s. */
 const DUE_MS = 600
 /** What may not show on its own yet (half a word, half a table row) waits for its rest this long. */
@@ -58,6 +60,11 @@ export class ReplyWriter {
     // Its first word shows at once, where the turn's live line stood until now.
     this.shown = shown ?? (this.stop(text.length - text.trimStart().length + 1) || text.length)
     this.at = this.shown
+  }
+
+  /** The shortest time from the last step to the next. */
+  get pause(): number {
+    return Math.min(FAST_STEP_MS, Math.max(STEP_MS, this.speed / 5))
   }
 
   /** The text as it is now. `arriving`: more may come. `stands`: all of it shows, as what was there already does. */

@@ -4,7 +4,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { prefersReducedMotion } from '../lib/transitions'
 import { Markdown } from './Markdown'
-import { ReplyWriter, STEP_MS } from './replyWriting'
+import { ReplyWriter } from './replyWriting'
 import { WORD_FADE_MS } from './wordFades'
 
 /** What a thread's timeline knows of its replies, for the one being written. */
@@ -87,7 +87,7 @@ export const ReplyText = memo(function ReplyText({ text, part, arriving, cut, sh
       }
     }, Math.max(0, wait))
   }, [state, show])
-  const soon = useCallback(() => go(state.stepped + STEP_MS - performance.now()), [go, state])
+  const soon = useCallback(() => go(state.stepped + (state.writer?.pause ?? 0) - performance.now()), [go, state])
 
   useLayoutEffect(() => {
     const now = performance.now()

@@ -169,6 +169,8 @@ describe('the words of a reply', () => {
     await wait(20)
     rerender(thread([{ ...question, id: 'pending:send:k1' }, reply(TEXT)]))
     await wait(300)
+    // Between two steps, not with one on its way to the screen.
+    while (worker.open) await wait(5)
     const before = words()
     expect(before.length).toBeGreaterThan(20)
     const element = document.querySelector('.m-tl-assistant__text')

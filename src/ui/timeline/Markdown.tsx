@@ -451,8 +451,9 @@ export function shortenedText(input: string, limit = LONG_TEXT): string | undefi
 }
 
 /**
- * Tokens for `source`, and the text they are of: the last one read while the worker reads this one. Cached texts and the first draw lex in place; after that, where a worker exists,
- * a changed text (a streaming reply's next tokens) lexes in the worker while the last tokens stay drawn.
+ * Tokens for `source`, and the text they are of: the last one read while the worker reads this one. Cached texts and the
+ * first draw lex in place; after that, where a worker exists, a changed text (a streaming reply's next tokens) lexes in
+ * the worker while the last tokens stay drawn.
  */
 function useTokens(source: string, keep: boolean): { tokens: Token[]; of?: string } {
   const [shown, setShown] = useState<{ source: string; tokens: Token[] } | undefined>(undefined)

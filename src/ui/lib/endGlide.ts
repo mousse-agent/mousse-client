@@ -45,9 +45,12 @@ export class EndGlide {
     const { asked } = this
     if (!asked || px < 1 || performance.now() > asked.until || typeof rows.animate !== 'function' || prefersReducedMotion()) return
     const from = this.below + px
+    // Read before the last glide stops: between the two the page would be laid out without one.
+    const far = from > view.clientHeight * FAR
+    const width = rows.clientWidth
     this.stop()
-    if (from > view.clientHeight * FAR) return
-    const animation = rows.animate([{ translate: `0 ${from}px` }, { translate: '0 0' }], asked.way(from, rows.clientWidth))
+    if (far) return
+    const animation = rows.animate([{ translate: `0 ${from}px` }, { translate: '0 0' }], asked.way(from, width))
     this.playing = { animation, from }
   }
 
