@@ -151,8 +151,8 @@ describe('a thread that works when its computer goes offline', () => {
     await wait(QUIET_RECONNECT_MS * 1.5)
     expect(screen.queryByRole('button', { name: /^Working · / })).not.toBeInTheDocument()
     const card = screen.getByText('Phone app redesign').closest('button')!
-    expect(within(card).queryByLabelText('Working')).not.toBeInTheDocument()
-    expect(within(card).getByLabelText('Offline')).toBeInTheDocument()
+    expect(within(card).queryByLabelText(/^Working/)).not.toBeInTheDocument()
+    expect(within(card).getByText('Offline')).toBeInTheDocument()
   })
 
   it('keeps messages waiting for as long as the computer is away, each with Delete, and sends the rest once, in order', async () => {

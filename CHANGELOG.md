@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Threads and bots on Home now look the same: picture, text sizes, row height, time and computer all match.
+- A thread's row starts with its title, then its project, then its computer. Its time reads like a bot's.
 - When the microphone stops during voice chat and comes back, voice chat hears you again without a tap.
 - When a part of a reply cannot be read at once, voice chat tries again instead of ending the reply.
 - When the phone's sound fails during a reply, voice chat goes on or ends the reply, and no longer stays on Speaking.

@@ -117,51 +117,32 @@ html[data-theme='light'] .m-sidebar { --m-text-muted: rgba(0, 0, 0, 0.6); }
 .m-sb-status--done { color: var(--status-done); }
 .m-sb-status--error { color: var(--status-error); }
 
-/* ---------- Threads tab: rows (the native app's ThreadRow, MousseHome.kt) ----------
-   Full-bleed rows with 16 at the sides, at least 64 tall: a 40 round project picture, then the project and the status with the time,
-   the title, and when there is one a line for the computer, worktree and pull requests. No dividers: space separates
-   rows; a press fills the whole row. */
+/* ---------- Threads tab: rows ----------
+   The Bots tab's rows, part for part, so both lists read the same: the box and the three lines are the ones under "Chats
+   tab" below and in bots.css (.bot-row-head, .bot-row-time, .bot-row-computer). Here is only what a thread adds. */
 .m-sb-feed { display: flex; flex-direction: column; margin: 0 -16px; }
-.m-sb-card {
-  position: relative;
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: 64px;
-  padding: 10px 16px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 100ms;
-  -webkit-tap-highlight-color: transparent;
-}
+.m-sb-card { transition: background-color 100ms; }
 /* The thread used last (lastThread.ts): a faint, still fill, weaker than the open thread's; a press shows over it. */
 .m-sb-card.is-last,
 .m-sb-row.is-last { background: var(--ui-last-row); }
 .m-sb-card:active { background: var(--ui-pressed); }
 .m-sb-card.is-active { background: color-mix(in srgb, var(--accent) 9%, var(--ui-raised)); }
 .m-sb-card.is-settled .m-sb-card__title,
-.m-sb-card.is-hidden .m-sb-card__title,
-.m-sb-card.is-offline .m-sb-card__title { color: var(--text-secondary); }
+.m-sb-card.is-hidden .m-sb-card__title { color: var(--text-secondary); }
 
 /* The project's picture: its icon, or its initials on its colour. */
 .m-sb-avatar {
   --avatar-hue: var(--accent);
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  flex: none;
+  width: 48px;
+  height: 48px;
   overflow: hidden;
   border-radius: 50%;
   background: color-mix(in srgb, var(--avatar-hue) 18%, var(--app-window-bg));
   color: var(--avatar-hue);
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1;
@@ -172,60 +153,34 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 .m-sb-avatar--empty { background: color-mix(in srgb, var(--ui-ink) 6%, var(--app-window-bg)); color: var(--text-secondary); }
 .m-sb-avatar--check { background: transparent; }
 
-.m-sb-card__body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.m-sb-card__meta,
-.m-sb-card__sub {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: var(--m-text-muted);
-  font-size: 12.5px;
-  font-weight: 400;
-  line-height: 17px;
-}
+/* After the title: pinned, muted, not sent yet, and how the thread stands. Never cut; the title gives way first. */
+.m-sb-card__marks { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--m-text-muted); }
+.m-sb-card__marks:empty { display: none; }
+.m-sb-card__marks[data-tone='working'] { color: var(--status-running); }
+.m-sb-card__marks[data-tone='waiting'] { color: var(--status-waiting); }
+.m-sb-card__marks[data-tone='done'] { color: var(--status-done); }
+.m-sb-card__marks[data-tone='error'] { color: var(--status-error); }
+.m-sb-card__pin, .m-sb-card__unsent { color: var(--m-text-muted); }
+.m-sb-card__muted { color: var(--m-text-muted); opacity: 0.8; }
+/* The project, in a resting bot's words, with what the thread does now beside it and its small marks at the end. */
+.m-sb-card__detail { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .m-sb-card__project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Status, time and provider: never cut; the project name gives way first. */
-.m-sb-card__end {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  margin-left: auto;
-  color: var(--m-text-muted);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
-}
-.m-sb-card__end[data-tone='working'] { color: var(--status-running); }
-.m-sb-card__end[data-tone='waiting'] { color: var(--status-waiting); }
-.m-sb-card__end[data-tone='done'] { color: var(--status-done); }
-.m-sb-card__end[data-tone='error'] { color: var(--status-error); }
-.m-sb-card__pin, .m-sb-card__unsent { color: var(--m-text-muted); margin-right: 2px; }
-.m-sb-card__muted { color: var(--m-text-muted); margin-right: 2px; opacity: 0.8; }
-.m-sb-card__provider { display: inline-flex; margin-left: 2px; }
-.m-sb-card__title {
-  display: block;
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 20px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.m-sb-card__worktree { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-.m-sb-card__hidden { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--m-text-muted); font-size: 12px; }
-.m-sb-card__prs { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: auto; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+/* Where the line is too narrow for both, these words give way first, down to a few letters, so the project can be read. */
+.m-sb-card__now { flex: 0 4 auto; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-sb-card__now > * + * { margin-left: 8px; }
+.m-sb-card__working { color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.m-sb-card__secret { color: var(--status-waiting); }
+.m-sb-card__hidden .mousse-icon { margin-right: 4px; vertical-align: -2px; }
+.m-sb-card__end { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; color: var(--m-text-muted); }
+.m-sb-card__end:empty { display: none; }
+.m-sb-card__provider { display: inline-flex; }
+.m-sb-card__prs { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .m-sb-card__prs [data-tone='passing'] { color: var(--success); }
 .m-sb-card__prs [data-tone='failing'], .m-sb-card__prs [data-checks='failing'] { color: var(--danger); }
 .m-sb-card__prs [data-tone='done'] { color: var(--accent-text); }
 .m-sb-card__prs [data-checks='pending'] { color: var(--status-running); }
 .m-sb-card__prs [data-checks='waiting'] { color: var(--status-waiting); }
-.m-sb-card__secret { flex: none; font-size: 12px; font-weight: 500; color: var(--status-waiting); }
-/* The computer a row runs on: a monitor and its name. */
+/* The computer a project is on: a monitor and its name. */
 .m-sb-computer { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex-shrink: 1; color: var(--m-text-muted); font-size: 12.5px; font-weight: 400; }
 .m-sb-computer > .mousse-icon { flex: none; }
 .m-sb-computer__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -347,14 +302,15 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 
 /* ---------- Chats tab (chats.css + polish.css) ---------- */
 .m-chat-list { display: flex; flex-direction: column; gap: 0; }
+/* One box for the rows of every Home list (the thread rows' list is already out to the edges). */
+.m-sb-card,
 .m-chat-row {
   position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
-  width: calc(100% + 32px);
+  width: 100%;
   min-height: 72px;
-  margin: 0 -16px;
   padding: 12px 16px;
   border: 0;
   border-radius: 0;
@@ -365,6 +321,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
+.m-chat-row { width: calc(100% + 32px); margin: 0 -16px; }
 .m-chat-row:active { background: var(--ui-pressed); }
 .m-chat-row.is-active { background: color-mix(in srgb, var(--accent) 9%, var(--ui-raised)); box-shadow: var(--ui-specular); }
 .m-chat-row.is-network .m-chat-row__name { color: var(--text-secondary); }

@@ -8,6 +8,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* A row's lines (.bot-row-head, -time, -state, -computer) are also those of a thread's row (Sidebar.tsx, ThreadCard). */
 /* ---------- Chats tab: foldable sections, bot rows with state in words, sleeping idle faces, mascot ---------- */
 .bot-section-heading h2 { margin: 0; }
 .bot-section-toggle {
@@ -60,8 +61,10 @@
 .bot-row-state[data-tone='needs'] { color: var(--status-waiting, #e5a94c); }
 .bot-row-state[data-tone='idle'] { color: var(--ui-faint); }
 /* The computer under the message, quieter than it: the message keeps the row's whole width. */
-.bot-list-row.has-computer { padding-top: 9px; padding-bottom: 9px; }
-.bot-list-row.has-computer .m-chat-row__text { gap: 1px; }
+.bot-list-row.has-computer,
+.m-sb-card.has-computer { padding-top: 9px; padding-bottom: 9px; }
+.bot-list-row.has-computer .m-chat-row__text,
+.m-sb-card.has-computer .m-chat-row__text { gap: 1px; }
 .bot-row-computer { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 11px; line-height: 16px; color: var(--ui-faint); }
 .bot-row-computer > .mousse-icon { flex: none; }
 .bot-row-computer__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
