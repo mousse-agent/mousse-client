@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerLists, ListProject, ListThread } from '../../src/connection/types'
-import { mergedKey } from '../../src/ui/sidebar/model'
+import { mergedKey, mergeLists } from '../../src/ui/sidebar/model'
 import { inPlaces, unwatched, withProjects, type ProjectPlaces } from '../../src/ui/sidebar/projectPlaces'
 import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 
@@ -165,6 +165,61 @@ describe('the Projects view', () => {
     expect(screen.queryByText(/No threads match/)).not.toBeInTheDocument()
     fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: 'zzz' } })
     expect(screen.getByText('No threads match “zzz”.')).toBeInTheDocument()
+  })
+
+  it('a project with no threads says so in its row, and a tap on it starts one', () => {
+    const onNewThread = vi.fn()
+    const row = (name: string) => screen.getByText(name).closest('button')!
+    const { rerender } = render(<Sidebar lists={lists([quiet])} tab="projects" onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={onNewThread} />)
+    expect(row('empty')).toHaveAccessibleName(/No threads/)
+    expect(row('empty')).not.toHaveAttribute('aria-expanded')
+    expect(row('quiet')).not.toHaveAccessibleName(/No threads/)
+    fireEvent.click(row('empty'))
+    expect(onNewThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'empty' }))
+    expect(screen.queryByText('No threads yet.')).not.toBeInTheDocument()
+    fireEvent.click(row('quiet'))
+    expect(row('quiet')).toHaveAttribute('aria-expanded', 'true')
+    expect(onNewThread).toHaveBeenCalledOnce()
+    // Once it has one it opens again.
+    rerender(<Sidebar lists={lists([quiet, thread('e1', 'empty')])} tab="projects" onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={onNewThread} />)
+    expect(row('empty')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('a project this phone cannot start threads in says so and still opens', () => {
+    render(sidebar(lists([quiet])))
+    const row = screen.getByText('empty').closest('button')!
+    expect(row).toHaveAccessibleName(/No threads/)
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('No threads yet.')).toBeInTheDocument()
+  })
+
+  it('a project of lists saved without some threads is not called empty, beside one of a computer that is', () => {
+    const onNewThread = vi.fn()
+    const merged = mergeLists([
+      { nodeId: 'away', lists: { ...lists([], [project('older work', 0)]), cut: true } },
+      { nodeId: 'here', lists: lists([], [project('new', 0)]) },
+    ])
+    render(<Sidebar lists={merged} tab="projects" onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={onNewThread} />)
+    const row = (name: string) => screen.getByText(name).closest('button')!
+    expect(row('older work')).not.toHaveAccessibleName(/No threads/)
+    fireEvent.click(row('older work'))
+    expect(row('older work')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('No threads saved on this phone.')).toBeInTheDocument()
+    expect(screen.queryByText('No threads yet.')).not.toBeInTheDocument()
+    expect(onNewThread).not.toHaveBeenCalled()
+    expect(row('new')).toHaveAccessibleName(/No threads/)
+  })
+
+  it('a project whose threads only the filter leaves out is not called empty', () => {
+    render(<Sidebar lists={lists([quiet])} tab="projects" onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Filter threads/ }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Show' })).getByRole('menuitemradio', { name: /^Bot threads/ }))
+    const row = screen.getByText('quiet').closest('button')!
+    expect(row).not.toHaveAccessibleName(/No threads/)
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(row)
+    expect(screen.getByText('No threads match the filter.')).toBeInTheDocument()
   })
 
   it('a computer that answers late moves nothing until the app was left', () => {

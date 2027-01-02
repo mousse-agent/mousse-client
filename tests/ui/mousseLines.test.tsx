@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import type { ChatItem } from '../../src/connection/types'
+import { workedMs } from '../../src/ui/timeline/format'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 import { toChatItem } from '../../src/connection/timelineItems'
 import type { DesktopMessage } from '../../src/connection/threadProjection'
@@ -23,6 +24,17 @@ describe("Mousse's own lines", () => {
     expect(toChatItem(line({ content: 'Shared API_KEY', secretShare: { shareId: 's', names: ['API_KEY'] } }))).toMatchObject({ role: 'system', text: 'Shared API_KEY', secretShare: { shareId: 's', names: ['API_KEY'] } })
     expect(toChatItem(line({ content: 'Careful', kind: 'warning' }))).toMatchObject({ kind: 'warning' })
     expect(toChatItem(line({ content: 'Turn stopped.' }))).toMatchObject({ turnEnd: { cause: 'user' } })
+  })
+
+  it('shows what changed on a watched pull request in the words for a person, no part of the turn before it', () => {
+    const news = toChatItem(line({ content: 'Pull request acme/garden#7 changed. Read it before you go on.', noticeLine: 'Pull request #7: test failed, noor commented', timestamp: '2026-12-08T14:00:00.000Z' }))!
+    expect(news).toMatchObject({ role: 'system', text: 'Pull request #7: test failed, noor commented' })
+    const started = Date.parse('2026-12-08T10:00:00.000Z')
+    const answer: ChatItem = { id: 'a', role: 'assistant', kind: 'message', text: 'Done.', createdAt: started, endedAt: started + 5000, status: 'done' }
+    expect(workedMs([answer, news], started)).toBe(5000)
+    render(<Timeline items={[answer, news]} display={{ questions: [] }} active={false} />)
+    expect(screen.getByText('Pull request #7: test failed, noor commented')).toHaveClass('m-tl-system')
+    expect(screen.queryByText(/Read it before/)).toBeNull()
   })
 
   it('shows shared secrets as a chip with their names, and a cleared context as a line', () => {

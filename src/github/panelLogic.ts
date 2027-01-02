@@ -344,6 +344,21 @@ export function retryAfterLine(resetAt: string | null | undefined, now = Date.no
   return `Try again after ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
 }
 
+/**
+ * Why the computer could not read GitHub, and what to do about it, by the reason it gives (the desktop's `failedRead` and
+ * PullRequestNotices.tsx). Undefined for any other failure: its own words say more.
+ */
+export function readProblem({ reason, message, resetAt }: { reason?: unknown; message: string; resetAt?: unknown }): string | undefined {
+  if (reason === 'unauthenticated') return 'GitHub isn’t signed in on this computer. Run gh auth login in a terminal there, then try again.'
+  if (reason === 'gh-missing') return 'GitHub CLI isn’t installed on this computer. Pull requests are read with it. Install it there, then try again.'
+  // Git's and GitHub CLI's words for a folder without a repository, and for one with no remote.
+  if (/not a git repository/i.test(message)) return 'This project has no Git repository.'
+  if (/no git remotes? found/i.test(message)) return 'This project isn’t on GitHub yet.'
+  if (reason === 'not-github') return 'This project’s repository isn’t on GitHub.'
+  if (reason === 'rate-limited') return `GitHub’s request limit is used up. ${retryAfterLine(typeof resetAt === 'string' ? resetAt : undefined)}`
+  return undefined
+}
+
 const CLOSED_REASONS = { completed: 'Closed as completed', not_planned: 'Closed as not planned', duplicate: 'Closed as duplicate' } as const
 
 export function issueBadge(issue: Pick<IssueDetail, 'state' | 'stateReason'>): { label: string; tone: PullRequestPanelTone } {

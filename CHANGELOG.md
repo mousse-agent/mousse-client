@@ -10,6 +10,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send to your agent or a bot pops in at the end of the chat, and the chat glides up to make room for it.
 - While you select words in a chat, the page stays still, also when a reply is being written below.
 - The line that said "Writing" no longer stands under words that are being written.
+- More of what an agent does reads in plain words, like "Listed saved secrets" or "Changed Mousse's settings".
+- When agents send each other their full answers, the message shows the words alone, without the tags around them.
+- Paste a key into a Group and the message box warns you that whoever reads it can use it. One tap takes it out.
+- When your bot asks before it sends something you asked for in a Group, the card says which Group and channel it was.
+- Tap the quote above a message in a bot's chat and the exact words it quotes light up, not the whole message.
+- A project without threads has a grey name and a 0 in its row. Tap it to start a thread there.
+- A pull request has a bell: the thread gets a line when something changes on it, or its agent wakes up and acts on it.
+- A thread's Pull request panel lists all open pull requests of the project. Tap one to read, review or merge it.
 - Projects with the most threads are on top, and the thread filter can show the threads in no project.
 - A thread's row shows how its pull requests stand, and its Pull request panel lists them all.
 - Pictures from the web now show in a bot's chat. The bot's computer fetches them, so the website never sees your phone.

@@ -221,7 +221,7 @@ export function mergeLists(sources: readonly ListsSource[]): ComputerLists {
   const merged: ComputerLists = { projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: 0 }
   sources.forEach(({ nodeId, lists }, index) => {
     const key = (id: string) => mergedKey(nodeId, id)
-    for (const project of lists.projects) merged.projects.push({ ...project, id: key(project.id), order: index * PROJECT_ORDER_SPAN + project.order })
+    for (const project of lists.projects) merged.projects.push({ ...project, id: key(project.id), order: index * PROJECT_ORDER_SPAN + project.order, ...(lists.cut ? { cut: true as const } : {}) })
     for (const thread of lists.threads) merged.threads.push({
       ...thread,
       id: key(thread.id),

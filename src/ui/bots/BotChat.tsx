@@ -76,8 +76,9 @@ import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } f
 import { useVoiceChat, useVoiceLinkBack, VoiceChatBar } from '../speech/VoiceChat'
 import { replyLabel, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
 import { leadingReply, quoteSource, quoteSourcesOf } from '../lib/composerQuotes'
-import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
-import { bringInView, lightUp } from '../lib/lightUp'
+import { findQuoted, ownWords, quotesWhole, type QuoteRef } from '../lib/quoteMatch'
+import { quotedRanges } from '../lib/quotePlace'
+import { bringInView, lightUp, lightUpWords } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { ReadAloudButton, SpeechProvider } from '../speech/readAloud'
 import { AppletCard } from '../timeline/AppletCard'
@@ -86,7 +87,7 @@ import { MessageDock, type OwnReaction } from '../components/MessageDock'
 import { MessageSelectionContext, SelectMessageButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { Markdown, MarkdownImageRenderer } from '../timeline/Markdown'
 import { PersonMarkdown } from '../timeline/PersonText'
-import { FOLD_OPEN_EVENT, FoldedText, PERSON_FOLD, REPLY_FOLD } from '../components/FoldedText'
+import { FOLD_OPEN_EVENT, FOLD_REVEAL_EVENT, FoldedText, PERSON_FOLD, REPLY_FOLD } from '../components/FoldedText'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotFileAskReplies } from './BotFileAskReplies'
@@ -156,7 +157,7 @@ import { LazyBotFace } from './face/LazyBotFace'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from './look'
 import { botFullTime, botGroupTime, botMessageLabel, placeMessages } from './messageGroups'
 import { useMotionScale } from './motion'
-import { botFindText, useBotChatFind } from './useBotChatFind'
+import { botFindText, bringWordsInView, useBotChatFind } from './useBotChatFind'
 import { DayLine } from './DayLine'
 import './bots.css'
 import { GlideFold } from '../components/GlideFold'
@@ -286,16 +287,17 @@ function QuoteLine({ quote, as, botName }: { quote: BotChatQuote; as?: QuotedAs;
 /**
  * What a message replies to, one line above it: the message the reply carried (`replyTo`), or the quote its text opens
  * with (`words`, from another app or an older phone), or both: then the quoted words, shown from that message. Tapping
- * it shows the message it came from (`source`, when the message says so). `as`: what the message it replies to says its
+ * it shows the message it came from, and the words in it (`source`, when the message says where they were selected). `as`: what the message it replies to says its
  * words are (`quotedAs`), when it is loaded.
  */
-function ReplyQuote({ quote, as, words, source, from, botName, onShow }: { quote?: BotChatQuote; as?: QuotedAs; words?: string; source?: string; from: string; botName: string; onShow(quote: QuoteRef): void }) {
+function ReplyQuote({ quote, as, words, source, from, botName, onShow }: { quote?: BotChatQuote; as?: QuotedAs; words?: string; source?: SentQuoteSource; from: string; botName: string; onShow(quote: QuoteRef): void }) {
   const text = words?.replace(/\s+/g, ' ').trim()
-  const id = words && (source ?? quoteSource(words))
+  const id = words && (source?.messageId ?? quoteSource(words))
+  const at = { from, ...(source ? { place: source } : {}) }
   // A leading selection can come from a different message than the whole-message reply.
-  if (!quote || (words && source && source !== quote.id)) {
+  if (!quote || (words && source && source.messageId !== quote.id)) {
     return (
-      <button type="button" className="bot-quote bot-reply-quote" onClick={() => onShow({ text: words!, from, ...(id ? { id } : {}) })} aria-label={replyLabel(text!)}>
+      <button type="button" className="bot-quote bot-reply-quote" onClick={() => onShow({ text: words!, ...at, ...(id ? { id } : {}) })} aria-label={replyLabel(text!)}>
         <Reply size={14} className="bot-quote-mark" aria-hidden />
         <span>{text}</span>
       </button>
@@ -304,7 +306,7 @@ function ReplyQuote({ quote, as, words, source, from, botName, onShow }: { quote
   const shown = text ? { ...quote, text } : quote
   const shownAs = text ? 'part' : as
   return (
-    <button type="button" className="bot-quote bot-reply-quote" data-author={quote.author} disabled={quote.gone} onClick={() => onShow({ id: quote.id, text: words ?? quote.text, from })} aria-label={`Replying to ${quoteOwner(shown, botName)}: ${quoteLine(shown, shownAs)}`}>
+    <button type="button" className="bot-quote bot-reply-quote" data-author={quote.author} disabled={quote.gone} onClick={() => onShow(words ? { id: quote.id, text: words, ...at } : { id: quote.id, text: quote.text, from, place: 'whole' })} aria-label={`Replying to ${quoteOwner(shown, botName)}: ${quoteLine(shown, shownAs)}`}>
       <QuoteLine quote={shown} as={shownAs} botName={botName} />
     </button>
   )
@@ -563,8 +565,8 @@ const Message = memo(function Message({
   // Your message that opens with a quote replies to it: the quote shows above, and the bubble has the rest.
   const reply = useMemo(() => (message.author === 'owner' && message.text ? leadingReply(message.text) : undefined), [message.author, message.text])
   const ownText = reply ? reply.body : message.text
-  // The message each of its quotes was selected in, by the quote's place among them.
-  const sourceOf = (quote: number) => message.quotes?.find((source) => source.quote === quote)?.messageId
+  // Where each of its quotes was selected, by the quote's place among them.
+  const sourceOf = (quote: number) => message.quotes?.find((source) => source.quote === quote)
   const link = useLinkCard(message.author === 'owner' ? ownText : '')
   const selectable = useMessageRow(row.id)
   const files = message.attachments ?? []
@@ -1375,21 +1377,34 @@ export function BotChat({
     return element
   }, [loadOlder])
 
-  const showMessage = useCallback(async (id: string): Promise<boolean> => {
+  /** Brings a message in view and lights it, or only the words in it that `quote` quotes, while they are still there. */
+  const showMessage = useCallback(async (id: string, quote?: QuoteRef): Promise<boolean> => {
     const element = await revealMessage(id)
     if (!element) return false
     letGo.current?.()
+    const view = scroller.current
+    const held = chatRef.current?.messages.find((message) => message.id === id)
+    const place = quote?.place
+    const words = view && quote && place !== 'whole' && held && !quotesWhole(quote.text, quotableWords(held)) ? quotedRanges(element, quote.text, place) : []
+    if (words.length) {
+      // They may be under the fold of a long message: it opens, and the chat stays where it is as it does.
+      setFollowing(false)
+      words[0]!.startContainer.parentElement?.dispatchEvent(new CustomEvent(FOLD_REVEAL_EVENT, { bubbles: true }))
+    }
     // At once, as in a thread: a long smooth scroll would sweep pages of messages past the reader first.
-    bringInView(element, scroller.current)
-    if (scroller.current) setFollowing(isAtEnd(scroller.current))
-    lightUp(element)
+    if (view && lightUpWords(words)) bringWordsInView(words, view)
+    else {
+      bringInView(element, view)
+      lightUp(element)
+    }
+    if (view) setFollowing(isAtEnd(view))
     return true
   }, [revealMessage, setFollowing])
 
   /**
-   * A reply's quote goes to the message it came from: by its id when the reply carried one, else by its words, nearest
-   * before the reply, reading older pages until it is found or the chat's start. Not there: a quiet "Original not
-   * found". A search that takes a moment says "Finding it…" meanwhile.
+   * A reply's quote goes to the words it quotes, in the message they came from: by its id when the reply carried one,
+   * else by its words, nearest before the reply, reading older pages until it is found or the chat's start. Not there:
+   * a quiet "Original not found". A search that takes a moment says "Finding it…" meanwhile.
    */
   const seekingQuote = useRef(false)
   const showQuoted = useCallback(async (quote: QuoteRef) => {
@@ -1399,13 +1414,13 @@ export function BotChat({
     const timer = window.setTimeout(() => { finding = showToast({ key: 'quote-seek', message: 'Finding it…', durationMs: 20_000 }) }, QUOTE_FINDING_HINT_MS)
     let shown = false
     try {
-      if (quote.id) shown = await showMessage(quote.id)
+      if (quote.id) shown = await showMessage(quote.id, quote)
       for (let pages = 0; !shown && pages < 40; pages += 1) {
         const held = chatRef.current?.messages ?? []
         const at = quote.from ? held.findIndex((message) => message.id === quote.from) : -1
         const index = findQuoted(held, quotableWords, quote.text, at < 0 ? held.length : at)
         if (index >= 0) {
-          shown = await showMessage(held[index]!.id)
+          shown = await showMessage(held[index]!.id, quote)
           break
         }
         const oldest = held[0]?.seq

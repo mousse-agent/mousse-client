@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
 import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { BotChat } from '../../src/ui/bots/BotChat'
-import { FOLD_OPEN_EVENT, FoldedText, PERSON_FOLD, REPLY_FOLD, foldTail } from '../../src/ui/components/FoldedText'
+import { FOLD_OPEN_EVENT, FOLD_REVEAL_EVENT, FoldedText, PERSON_FOLD, REPLY_FOLD, foldTail } from '../../src/ui/components/FoldedText'
 import { DEMO_LONG_REPLY, DEMO_LOG, DEMO_LOG_QUESTION, DEMO_PASTED_LOG, DEMO_UNBROKEN } from '../../src/ui/dev/longMessages'
 import { useFollowEnd } from '../../src/ui/hooks/useFollowEnd'
 import { installMatchMedia } from './helpers'
@@ -145,6 +145,18 @@ describe('a folded message', () => {
     less.getBoundingClientRect = () => ({ top: fold.classList.contains('m-fold--folded') ? 600 - 1800 : 600 }) as DOMRect
     fireEvent.click(less)
     expect(top).toBe(1500 - 1800)
+  })
+
+  it('opens when words under it must show, as when a quote of them is tapped', () => {
+    heights(byText)
+    render(<FoldedText text={DEMO_PASTED_LOG} shape={PERSON_FOLD}><p>{DEMO_PASTED_LOG}</p></FoldedText>)
+    const fold = document.querySelector('.m-fold')!
+    expect(fold).toHaveClass('m-fold--folded')
+    act(() => {
+      fold.querySelector('p')!.dispatchEvent(new CustomEvent(FOLD_REVEAL_EVENT, { bubbles: true }))
+      // Already: what sent it goes to the words next.
+      expect(fold).not.toHaveClass('m-fold--folded')
+    })
   })
 
   it('tells a view that follows the end to let go when Show more is tapped', () => {

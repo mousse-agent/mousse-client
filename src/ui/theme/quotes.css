@@ -135,5 +135,8 @@ button.m-reply-chip:focus-visible { outline: 2px solid var(--accent); outline-of
 @media (prefers-reduced-motion: reduce) {
   [data-quote-shown] { animation: none; background-color: rgba(var(--accent-rgb), 0.12); }
 }
+/* Or the quoted words alone, when they are a part of it. */
+::highlight(mousse-quote) { background-color: rgba(var(--accent-rgb), 0.5); color: inherit; }
+::highlight(mousse-quote-soft) { background-color: rgba(var(--accent-rgb), 0.2); color: inherit; }
 /* In a thread, the chip sits over your bubble, as wide as it may be, a little closer to it than to the row above. */
 .m-tl-user__reply { max-width: min(86%, 520px); margin-bottom: -2px; }

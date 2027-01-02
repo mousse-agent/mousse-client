@@ -1,10 +1,11 @@
 // Changing the words of a message, in the box at the foot of its chat, and what is said over that box of a change that
 // was not saved. The changes themselves are in `messageChanges.ts`.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Composer, type SendExtras, type SendResult } from '../components/Composer'
 import { Pencil, X } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import type { useSpeechOffComputer } from '../hooks/connection'
+import { groupKeyChat } from '../lib/keyHint'
 import { useBackLayer } from '../state/backLayers'
 import { editBox, picks, useBoxText } from './boxDrafts'
 import { messageText, type ChannelMessage } from './contract'
@@ -42,6 +43,7 @@ export function MessageEditor({ place, editing: { message: first, newer }, messa
   const [writes] = useState(() => ready || !!document.activeElement?.closest('.mg-chat__dock'))
   const typed = useBoxText(slot, editBox(slot, messageId), writes ? '' : undefined), { text } = typed
   const cancel = () => endEdit(box)
+  const keyHint = useMemo(() => ({ chat: groupKeyChat(box), shared: true }), [box])
   useBackLayer(true, cancel)
   const { version, waits, removed } = message, gone = expired ? 'expired' : removed && 'removed'
   // One's own change that is on its way has no words of its server's yet.
@@ -92,6 +94,7 @@ export function MessageEditor({ place, editing: { message: first, newer }, messa
         } }}
         onSend={(words, extras) => typed.sent(save(words, extras))}
         onStop={() => {}}
+        keyHint={keyHint}
         oneRow
       />
     </>

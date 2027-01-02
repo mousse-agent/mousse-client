@@ -1146,7 +1146,8 @@ export function turnSections(items: ChatItem[], promptRun?: string): TurnSection
 /**
  * How long these items were at work from `startedAt` on, leaving out the time between two runs, when the thread had
  * stopped and nothing had woken it yet, and the time it waited on the person (an approval, a question, a secret), as on
- * the desktop. A compaction a person started comes after the turn, maybe hours later: it is no part of its time.
+ * the desktop. A compaction a person started, and a line of what happened meanwhile, come after the turn, maybe hours
+ * later: they are no part of its time.
  *
  * Mousse may write its line about a restart or a crash only as it starts again: the work ended before it. Undefined when
  * that work was saved without its end, as nothing says how long it took.
@@ -1159,7 +1160,7 @@ export function workedMs(items: ChatItem[], startedAt: number): number | undefin
   let last: ChatItem | undefined
   let offUntil: number | undefined
   for (const item of items) {
-    if (item.compactionManual) continue
+    if (item.compactionManual || item.meanwhile) continue
     if (item.turnEnd?.cause === 'daemon_restart' || item.turnEnd?.cause === 'crash') {
       if (last?.endedAt === undefined) return undefined
       offUntil = item.createdAt

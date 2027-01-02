@@ -86,6 +86,8 @@ export interface ListProject {
   /** Sidebar position on the computer. */
   order: number
   pinned: boolean
+  /** From lists without some of their threads (`ComputerLists.cut`): it may have more than they show. */
+  cut?: true
 }
 
 export type ThreadHide =
@@ -186,6 +188,8 @@ export interface ComputerLists {
   /** Run status of the threads that are not idle, their subagents counted, by thread id. */
   status: Record<string, ThreadStatus>
   receivedAt: number
+  /** Saved on this phone without some of the computer's threads, or maybe so; never on lists the computer gave. */
+  cut?: true
 }
 
 export interface ListsHandlers {
@@ -325,6 +329,8 @@ export interface ChatItem {
   parts?: ChatPart[]
   /** On a `compaction` row: a person started it (`/compact`), so messages sent meanwhile wait until it ends. */
   compactionManual?: boolean
+  /** On Mousse's line of something that happened meanwhile (on a watched pull request): no part of the turn before it. */
+  meanwhile?: boolean
   /** Mousse's line that a Stop, a restart or a crash cut the turn off: it shows nothing itself. */
   turnEnd?: TurnEnd
   /** A message of yours sent into a reply already running (Steer): it joins that turn, not a turn of its own. */

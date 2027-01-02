@@ -451,7 +451,7 @@ export class RealComputerSession implements ComputerSession {
       this.terminals = new SessionTerminals(this.leaf, this.views)
       this.files = new SessionFiles(this.leaf)
       this.panels = new SessionThreadPanels(this.leaf)
-      this.github = new SessionGitHub(this.leaf)
+      this.github = new SessionGitHub(this.leaf, notes)
       this.git = new SessionThreadGit(this.leaf)
       this.applets = new SessionAppletStates(this.leaf)
       // The phone method's reply may come in pages, put together here.

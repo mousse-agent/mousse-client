@@ -330,6 +330,14 @@ describe('timeline format', () => {
       failed: "Couldn't create a thread in Mousse",
     })
     expect(mousseToolLabels('thread_create', { kind: 'subagent', title: 'API reviewer' }).done).toBe('Started a subagent in Mousse')
+    expect(mousseToolLabels('secret_list').done).toBe('Listed saved secrets')
+    expect(mousseToolLabels('secret_read', { name: 'RELAY_TOKEN' }).done).toBe('Read a saved secret')
+    expect(mousseToolLabels('secret_read', { name: 'RELAY_TOKEN', shareWithThreadId: 't1' }).running).toBe('Giving a thread a saved secret')
+    expect(mousseToolLabels('settings_set').failed).toBe("Couldn't change Mousse's settings")
+    expect(mousseToolLabels('group_memory_save').done).toBe('Saved a Group note')
+    // Names a tool had before, in older threads.
+    expect(mousseToolLabels('ask_user').done).toBe('Asked you a question')
+    expect(mousseToolLabels('thread_steer', { subagent: 'API reviewer' }).done).toBe('Messaged a subagent in Mousse')
     expect(mousseToolLabels('browser_click').running).toBe('Using the browser')
     expect(mousseToolLabels('brand_new').done).toBe('Ran brand new in Mousse')
     expect(mousseToolSubject('thread_create', { title: 'API reviewer', message: 'Review it' })).toBe('API reviewer')

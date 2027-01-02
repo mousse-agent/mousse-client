@@ -4,6 +4,7 @@
 // current one stronger) and scrolls the current one into view.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { BotChatMessage } from '../../connection/bots'
+import { paintWords } from '../lib/highlights'
 import { actionStatus, actionTitle } from './BotActionCard'
 import { shownText, type BotChatRow } from './botChatShape'
 import { botMessageFrom } from './botMessages'
@@ -105,26 +106,12 @@ function segmentAt(segments: ReadonlyArray<{ node: Text; start: number }>, offse
   return undefined
 }
 
-type HighlightRegistry = Map<string, unknown>
-function highlightRegistry(): HighlightRegistry | undefined {
-  const css = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS
-  return css?.highlights && typeof (globalThis as { Highlight?: unknown }).Highlight === 'function' ? css.highlights : undefined
-}
-
 function paint(all: Range[], current: Range | undefined): void {
-  const registry = highlightRegistry()
-  if (!registry) return
-  const Highlight = (globalThis as unknown as { Highlight: new (...ranges: Range[]) => unknown }).Highlight
-  registry.set(FIND_HIGHLIGHT, new Highlight(...all.filter((range) => range !== current)))
-  if (current) registry.set(FIND_HIGHLIGHT_CURRENT, new Highlight(current))
-  else registry.delete(FIND_HIGHLIGHT_CURRENT)
+  paintWords(FIND_HIGHLIGHT, all.filter((range) => range !== current))
+  paintWords(FIND_HIGHLIGHT_CURRENT, current && [current])
 }
 
-function clearPaint(): void {
-  const registry = highlightRegistry()
-  registry?.delete(FIND_HIGHLIGHT)
-  registry?.delete(FIND_HIGHLIGHT_CURRENT)
-}
+const clearPaint = () => paint([], undefined)
 
 /** Space kept between the current match and the edges of the transcript's visible part. */
 const EDGE = 24
@@ -141,6 +128,20 @@ export function scrollBoxIntoView(scroller: HTMLElement, box: { top: number; bot
   if (box.top >= top + EDGE && box.bottom <= bottom - EDGE) return
   const delta = (box.top + box.bottom) / 2 - (top + bottom) / 2
   scroller.scrollTop += delta
+}
+
+/** Scrolls `scroller` to words in it that are out of view: long ones to their start, and across in a wide table or code. */
+export function bringWordsInView(words: readonly Range[], scroller: HTMLElement): void {
+  // (A DOM without layout, as in tests, has no boxes for ranges: what holds the words stands in.)
+  const boxOf = (range: Range) => (typeof range.getBoundingClientRect === 'function' ? range : range.startContainer.parentElement!).getBoundingClientRect()
+  for (let holder = words[0]!.startContainer.parentElement; holder && holder !== scroller; holder = holder.parentElement) {
+    if (holder.scrollWidth <= holder.clientWidth) continue
+    const box = boxOf(words[0]!)
+    const sight = holder.getBoundingClientRect()
+    if (box.left < sight.left || box.right > sight.right) holder.scrollLeft += box.left - sight.left - EDGE
+  }
+  const { top } = boxOf(words[0]!)
+  scrollBoxIntoView(scroller, { top, bottom: Math.min(boxOf(words.at(-1)!).bottom, top + scroller.clientHeight / 2) })
 }
 
 export interface BotChatFindState {

@@ -103,6 +103,8 @@ export interface DesktopMessage {
   /** On Mousse's line of secrets the person shared (`/secform`), and of an owner's answer a bot relayed: those show. */
   secretShare?: unknown
   ownerRelay?: unknown
+  /** On a line of Mousse's own written for the agent (what changed on a watched pull request): what the person reads of it. */
+  noticeLine?: unknown
   /** On the message that records the person's answers to the agent's questions and approvals: a step of its turn. */
   questionAnswers?: unknown
   /** With `questionAnswers`: when the agent asked, if it waited for them. */
