@@ -9,7 +9,11 @@
 // A new reply taller than the view is read from its top, as in other chat apps: once the reply no longer fits, the view
 // stops following with its top just under the header and lets it grow below (replyTop). The reader is away from the end
 // then, and Go to latest shows.
+//
+// While the reader selects words in the conversation nothing moves under their finger. What they missed is made up for
+// once they let the words go.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { EndGlide, SENT_WAY, type Way } from '../lib/endGlide'
 import { replyTop } from '../lib/replyTop'
 import { keepTouch, PULLED_EVENT } from '../lib/touches'
 import { FOLD_OPEN_EVENT } from '../components/FoldedText'
@@ -128,6 +132,14 @@ export interface FollowEnd {
   land(): void
   /** Follows the end of another conversation: its first rows set where new replies start, as on opening. */
   restart(): void
+  /** What is drawn now takes the view to its end this way, not at once. */
+  glide(way: Way): void
+}
+
+/** Words in `view` are selected. */
+function selectsIn(view: HTMLElement): boolean {
+  const selection = document.getSelection?.()
+  return !!selection && !selection.isCollapsed && view.contains(selection.anchorNode)
 }
 
 /** The newest row of a conversation: its id, and its element when it is a reply to read from its top. */
@@ -158,6 +170,12 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
   const landed = useRef(0)
   /** `spaceAround` the content, read while no fold moves it. */
   const around = useRef<number>()
+  const glider = useRef<EndGlide>()
+  glider.current ??= new EndGlide()
+  /** The view would have moved, but the reader was selecting words in it. */
+  const missed = useRef(false)
+  /** They went to the end themselves with the words still selected: those hold nothing any more. */
+  const letGo = useRef(false)
   const setFollowing = useCallback((on: boolean) => {
     following.current = on
     unfolded.current = false
@@ -167,30 +185,45 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
   const land = useCallback(() => {
     const element = scroller.current
     if (!element || !following.current) return
+    if (!letGo.current && selectsIn(element)) return void (missed.current = true)
+    missed.current = false
+    const inner = content.current
+    const gliding = glider.current!
+    const folds = glidesIn(element)
+    // Only the rows glide, not what stands under them (the messages that wait).
+    const rows = inner && !folds ? inner.querySelector<HTMLElement>(':scope > .m-tl') ?? inner : undefined
+    const { below } = gliding
+    // What glides makes the view's scroll height longer than it ends: the end is where the content's own height puts
+    // it, so a reply that grows meanwhile does not throw the view there and back.
+    const end = inner && around.current !== undefined && (folds || below > 0) ? Math.max(0, inner.offsetHeight + around.current - element.clientHeight) : undefined
+    const from = landed.current
     const row = newestRef.current?.()
     if (row && passed.current === undefined) passed.current = row.id
     if (row?.reply && row.id !== passed.current) {
-      const top = replyTop(element, row.reply, END_SLACK)
+      const top = replyTop(element, row.reply, END_SLACK, end === undefined ? undefined : { end, below })
       if (top !== undefined) {
         passed.current = row.id
         element.scrollTop = top
         setFollowing(false)
+        if (rows) gliding.moved(rows, element, element.scrollTop - from)
         return
       }
     }
-    // While a fold glides, what it moves makes the view's scroll height longer than it ends: the end is where the
-    // content's own height puts it, so a reply that grows meanwhile does not throw the view there and back.
-    const inner = content.current
-    if (inner && around.current !== undefined && glidesIn(element)) element.scrollTop = inner.offsetHeight + around.current - element.clientHeight
+    if (end !== undefined) element.scrollTop = end
     else {
       if (inner) around.current = spaceAround(element, inner)
       element.scrollTop = element.scrollHeight
     }
     landed.current = element.scrollTop
+    if (rows) gliding.moved(rows, element, landed.current - from)
   }, [scroller, content, setFollowing])
+  const glide = useCallback((way: Way) => glider.current!.ask(way), [])
   const toEnd = useCallback(() => {
     setFollowing(true)
     if (passed.current === undefined) passed.current = null
+    letGo.current = true
+    // At once: where the view was does not count.
+    landed.current = Infinity
     land()
   }, [setFollowing, land])
   const restart = useCallback(() => {
@@ -227,6 +260,13 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     // from the end counts, not an end that grew meanwhile.
     const onPulled = () => { if (following.current && !atEnd(element) && element.scrollTop < landed.current) setFollowing(false) }
     element.addEventListener(PULLED_EVENT, onPulled)
+    const onSelection = () => {
+      letGo.current = false
+      if (!missed.current || selectsIn(element)) return
+      glider.current!.ask(SENT_WAY)
+      land()
+    }
+    document.addEventListener('selectionchange', onSelection)
     // The view shrinks (the composer grows, the keyboard opens) or the conversation grows after it is drawn (a turn
     // drawn at its real height, a picture, a card opening): a view that follows the end stays on it.
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((changes) => {
@@ -241,9 +281,10 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
       element.removeEventListener('scroll', onScroll)
       element.removeEventListener(FOLD_OPEN_EVENT, onFoldOpen)
       element.removeEventListener(PULLED_EVENT, onPulled)
+      document.removeEventListener('selectionchange', onSelection)
       observer?.disconnect()
     }
   }, [scroller, content, land, setFollowing, held])
 
-  return { following, away, setFollowing, toEnd, land, restart }
+  return { following, away, setFollowing, toEnd, land, restart, glide }
 }

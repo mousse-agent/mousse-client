@@ -34,6 +34,13 @@ describe('where a view goes to show a new reply', () => {
     expect(replyTop(scroller, reply, 60)).toBeUndefined()
   })
 
+  it('counts from where the reply and the end will be while the rows still glide to them', () => {
+    // Drawn 24 px under its place, which makes the view's scroll height 24 px longer than it ends.
+    const { scroller, reply } = view({ top: 2500, height: 4024, at: 3024, tall: 1000 })
+    expect(replyTop(scroller, reply, 0, { end: 3500, below: 24 })).toBe(3000 - 60 - REPLY_GAP)
+    expect(replyTop(scroller, reply, 0, { end: 2900, below: 24 })).toBeUndefined()
+  })
+
   it('leaves a reply that is not drawn yet to the end', () => {
     const { scroller, reply } = view({ top: 2500, height: 4000, at: 3000, tall: 0 })
     expect(replyTop(scroller, reply)).toBeUndefined()

@@ -6,6 +6,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In a thread, the words of a reply fade in as they come, and the page rises evenly with them instead of jumping by a line.
+- A message you send to your agent or a bot pops in at the end of the chat, and the chat glides up to make room for it.
+- While you select words in a chat, the page stays still, also when a reply is being written below.
+- The line that said "Writing" no longer stands under words that are being written.
 - Projects with the most threads are on top, and the thread filter can show the threads in no project.
 - A thread's row shows how its pull requests stand, and its Pull request panel lists them all.
 - Pictures from the web now show in a bot's chat. The bot's computer fetches them, so the website never sees your phone.

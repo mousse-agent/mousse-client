@@ -11,9 +11,12 @@ import type { SeekResult } from '../lib/seekEarlier'
 import { useSpeech } from '../hooks/connection'
 import { useHeldFor } from '../hooks/useHeldFor'
 import { useThreadQueue } from '../hooks/useThreadQueue'
-import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
-import { sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
+import { replyTakesSteer, STEER_ROW_PREFIX, withSteersOnTheWay } from '../lib/steersOnTheWay'
+import { SEND_ROW_PREFIX, sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
+import { THREAD_BUBBLES, useSentPop, type SentRow } from '../hooks/useSentPop'
+import { risingWay } from '../lib/endGlide'
+import { RiseContext } from '../timeline/ReplyText'
 import { keepInPlace } from '../lib/keepInPlace'
 import { rowOf, topRow, useKeptPlace, type ReadingPlace } from '../lib/readingPlace'
 import { BackToSpot, Timeline, type TurnWindow } from '../timeline/Timeline'
@@ -274,7 +277,14 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   }, [])
   /** While the reader's place is put back: the turns around it are not at their real heights yet, so nothing is read from the view. */
   const resuming = useRef(false)
-  const { following, away, setFollowing, toEnd: followToEnd, land, restart } = useFollowEnd(scroller, transcript, newest, resuming)
+  const { following, away, setFollowing, toEnd: followToEnd, land, restart, glide } = useFollowEnd(scroller, transcript, newest, resuming)
+  const rise = useCallback((speed: number) => glide(risingWay(speed)), [glide])
+  const sent = useMemo((): SentRow[] => [
+    ...sendsGoing.map(({ key, at }) => ({ id: `${SEND_ROW_PREFIX}${key}`, at })),
+    ...steersGoing.flatMap(({ key, at, agent }) => (agent ? [] : [{ id: `${STEER_ROW_PREFIX}${key}`, at }])),
+    ...outgoing.rows.map(({ item }) => ({ id: item.id, at: item.createdAt })),
+  ], [sendsGoing, steersGoing, outgoing.rows])
+  useSentPop(transcript, sent, THREAD_BUBBLES, glide)
   // A long thread draws its newest turns, and older ones as the reader scrolls up to them.
   const turnWindow = useRef<TurnWindow>(null)
   // Words to add to the draft (Add to draft on a reply), for the thread they came from: the composer is made again for
@@ -528,6 +538,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           )}
           {!accessLost && (!thread.loading || !connected || startingFirst) && (shownItems.length > 0 || thread.display.questions.length > 0) && (
             <OutgoingRowsContext.Provider value={outgoing.context}>
+            <RiseContext.Provider value={rise}>
             <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName} applets={store?.applets()}>
             <Timeline
               items={shownItems}
@@ -556,6 +567,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
               failureShown={!!setupFailure && !setupFailure.passed}
             />
             </ThreadPicturesProvider>
+            </RiseContext.Provider>
             </OutgoingRowsContext.Provider>
           )}
           {!accessLost && (thread.replying || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}

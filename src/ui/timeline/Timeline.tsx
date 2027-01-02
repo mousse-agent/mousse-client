@@ -76,6 +76,7 @@ import { useLinkCard } from '../links/LinkPreview'
 import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { ImageGalleryContext } from './ImageLightbox'
 import { ReplyFiles } from './ReplyFiles'
+import { ReplyPlaceContext, ReplyText, type ReplyPlace } from './ReplyText'
 import { SentAttachments } from './SentFiles'
 import { ReplyImageMessage, ReplyPictures, ThreadPicturesContext } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
@@ -415,10 +416,16 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
   const showActions = !streaming && !item.incomplete && item.status !== 'streaming' && !!item.text.trim()
   const row = useMessageRow(item.id)
   const pictures = useMemo(() => ({ sizes: item.pictures, writing: streaming }), [item.pictures, streaming])
+  // The last words are still written out a moment after the reply ended. What stands under them keeps its room meanwhile.
+  const [writing, setWriting] = useState(false)
+  const lastWords = item.parts ? item.parts.map((part) => part.type === 'text' && !!part.text.trim()).lastIndexOf(true) : 0
+  const words = (text: string, index: number) => (
+    <ReplyText key={`t${index}`} text={text} part={index} arriving={streaming && index === lastWords} cut={!!item.incomplete || !!item.error} shorten={!row.picking} onWriting={index === lastWords ? setWriting : undefined} />
+  )
   return (
     <ReplyImageMessage.Provider value={item.id}>
     <ReplyPictures.Provider value={pictures}>
-    <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
+    <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || writing || undefined}>
       {showActions && <SwipeReplyMark />}
       {item.parts ? (
         item.parts.map((part, index) =>
@@ -426,22 +433,14 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
             <ThreadApplet key={`a${index}`} applet={part.applet} />
           ) : part.type === 'applet-pending' ? (
             <AppletPending key={`p${index}`} />
-          ) : part.text.trim() ? (
-            <div key={`t${index}`} className="m-tl-assistant__text" data-words={index}>
-              <Markdown text={part.text} streaming={streaming} shorten={!row.picking} />
-            </div>
-          ) : null,
+          ) : part.text.trim() ? words(part.text, index) : null,
         )
-      ) : item.text.trim() && (
-        <div className="m-tl-assistant__text" data-words="0">
-          <Markdown text={item.text} streaming={streaming} shorten={!row.picking} />
-        </div>
-      )}
+      ) : item.text.trim() && words(item.text, 0)}
       {item.handedFiles && <ReplyFiles files={item.handedFiles} messageId={item.id} />}
       {item.error && (isUsageLimitError(item.error) ? <UsageLimitNote error={item.error} /> : <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} code={item.error.code} />)}
       {item.incomplete && !streaming && <div className="m-tl-note">This reply stopped before it finished.</div>}
       {showActions && (
-        <div className="m-tl-toolbar">
+        <div className="m-tl-toolbar" data-waits={writing || undefined}>
           <CopyButton text={item.text} />
           <ReadAloudButton text={item.text} speechKey={item.id} toolbar />
           <MetadataButton item={item} />
@@ -1510,6 +1509,12 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   const textOf = useCallback((id: string) => itemsRef.current.find((item) => item.id === id)?.text ?? '', [])
   const timelineRef = useRef<HTMLDivElement>(null)
   const opening = useOpening(timelineRef)
+  // What a thread holds as it opens, or gets back once it is live again, was there before the reader: it is not written
+  // out as if it came now.
+  const replyPlace = useRef<ReplyPlace>({ stands: true, written: '' })
+  const live = useRef<{ key?: string }>()
+  replyPlace.current.stands = !!display.live || !live.current || live.current.key !== selectionKey
+  useEffect(() => { live.current = display.live || !items.length ? undefined : { key: selectionKey } })
   const replyTo = useCallback((id: string) => quoteWholeMessage(id, textOf(id), timelineRef.current), [textOf])
   const selectionContext = useMemo(() => ({ selection, eligible, reply: replyTo }), [selection, eligible, replyTo])
   const picked = useMemo<SelectedMessage[]>(
@@ -1611,6 +1616,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
       <MessageSelectionContext.Provider value={selectionContext}>
       <ImageGalleryContext.Provider value={images}>
       <OpeningContext.Provider value={opening}>
+      <ReplyPlaceContext.Provider value={replyPlace}>
       {loadingEarlier && <div className="m-loading"><LoadingSpinner label="Loading earlier messages" /></div>}
       <KeepReading front={front} on={away && !(from?.jump && from !== drawn.current.from)} content={timelineRef} letGo={holding} />
       <div ref={timelineRef} className="m-tl" data-testid="timeline">
@@ -1670,6 +1676,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
         {...(selection.selecting && timelineRef.current && composerFor(timelineRef.current) ? { onReply: (message: SelectedMessage) => quoteWholeMessage(message.id, message.text, timelineRef.current) } : {})}
         canPickText={(id) => !!timelineRef.current?.querySelector(`[data-item-id="${CSS.escape(id)}"]`)}
       />
+      </ReplyPlaceContext.Provider>
       </OpeningContext.Provider>
       </ImageGalleryContext.Provider>
       </MessageSelectionContext.Provider>
