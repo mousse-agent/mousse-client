@@ -232,7 +232,7 @@ const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour:
 function limitedBot(): FakeBot {
   const until = clock(Date.now() + 2 * 3_600_000)
   const refused = (n: number): BotChatMessage => ({
-    seq: n, id: `l-err${n}`, at: minutesAgo(50 - n * 10), author: 'bot', kind: 'notice', text: '', chips: [],
+    seq: n + 1, id: `l-err${n}`, at: minutesAgo(50 - n * 10), author: 'bot', kind: 'notice', text: '', chips: [],
     error: { text: 'Provider error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit."}}', action: { kind: 'retry', label: 'Retry' } },
   })
   return {
@@ -246,9 +246,14 @@ function limitedBot(): FakeBot {
     schedules: [{ id: 's-digest', name: 'Hourly digest', label: 'every hour', nextAt: minutesAgo(-120), kind: 'schedule', does: 'Sum up the team threads.', paused: true }],
     permissions: [], reminders: [], memory: [],
     messages: [
-      { seq: 0, id: 'l-ask', at: minutesAgo(60), author: 'owner', kind: 'text', text: 'Write the digest for this afternoon.', chips: [] },
+      // A held action its owner asked for in a Group, where they were alone.
+      {
+        seq: 0, id: 'l-held', at: minutesAgo(90), author: 'bot', kind: 'text', text: '', chips: [],
+        action: { actionId: 'action-group', digest: 'd-1', title: 'Send email', serverName: 'Mail', askedIn: 'Nightly crew · #builds', args: { to: 'crew@example.com', subject: 'Nightly passed', body: 'All 2,814 tests passed. Windows was 4 minutes slower.' }, hasHiddenValues: false, hiddenPaths: [], status: 'open' },
+      },
+      { seq: 1, id: 'l-ask', at: minutesAgo(60), author: 'owner', kind: 'text', text: 'Write the digest for this afternoon.', chips: [] },
       refused(1), refused(2), refused(3),
-      { seq: 4, id: 'l-pause', at: minutesAgo(5), author: 'bot', kind: 'notice', text: '', chips: [], error: { text: `Paused until ${until} (your Claude usage limit)`, action: { kind: 'resume', label: 'Resume' } } },
+      { seq: 5, id: 'l-pause', at: minutesAgo(5), author: 'bot', kind: 'notice', text: '', chips: [], error: { text: `Paused until ${until} (your Claude usage limit)`, action: { kind: 'resume', label: 'Resume' } } },
     ],
   }
 }

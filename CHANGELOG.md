@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When your bot asks before it sends something you asked for in a Group, the card says which Group and channel it was.
 - Tap the quote above a message in a bot's chat and the exact words it quotes light up, not the whole message.
 - Projects with the most threads are on top, and the thread filter can show the threads in no project.
 - A thread's row shows how its pull requests stand, and its Pull request panel lists them all.
