@@ -167,6 +167,42 @@ describe('the Projects view', () => {
     expect(screen.getByText('No threads match “zzz”.')).toBeInTheDocument()
   })
 
+  it('a project with no threads says so in its row, and a tap on it starts one', () => {
+    const onNewThread = vi.fn()
+    const row = (name: string) => screen.getByText(name).closest('button')!
+    const { rerender } = render(<Sidebar lists={lists([quiet])} tab="projects" onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={onNewThread} />)
+    expect(row('empty')).toHaveAccessibleName(/No threads/)
+    expect(row('empty')).not.toHaveAttribute('aria-expanded')
+    expect(row('quiet')).not.toHaveAccessibleName(/No threads/)
+    fireEvent.click(row('empty'))
+    expect(onNewThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'empty' }))
+    expect(screen.queryByText('No threads yet.')).not.toBeInTheDocument()
+    fireEvent.click(row('quiet'))
+    expect(row('quiet')).toHaveAttribute('aria-expanded', 'true')
+    expect(onNewThread).toHaveBeenCalledOnce()
+    // Once it has one it opens again.
+    rerender(<Sidebar lists={lists([quiet, thread('e1', 'empty')])} tab="projects" onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={onNewThread} />)
+    expect(row('empty')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('a project this phone cannot start threads in says so and still opens', () => {
+    render(sidebar(lists([quiet])))
+    const row = screen.getByText('empty').closest('button')!
+    expect(row).toHaveAccessibleName(/No threads/)
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('No threads yet.')).toBeInTheDocument()
+  })
+
+  it('a project whose threads only the filter leaves out is not called empty', () => {
+    render(<Sidebar lists={lists([quiet])} tab="projects" onOpenThread={() => {}} onOpenChat={() => {}} onNewThread={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Filter threads/ }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Show' })).getByRole('menuitemradio', { name: /^Bot threads/ }))
+    const row = screen.getByText('quiet').closest('button')!
+    expect(row).not.toHaveAccessibleName(/No threads/)
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('a computer that answers late moves nothing until the app was left', () => {
     const late = project('late', 1_000_000)
     const { rerender } = render(sidebar(lists([quiet, ...busy])))

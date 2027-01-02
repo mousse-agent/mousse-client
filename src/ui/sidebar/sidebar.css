@@ -259,6 +259,8 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 .m-sb-project__row:active { background: var(--ui-pressed); }
 .m-sb-project__icon { flex-shrink: 0; color: var(--project-hue); }
 .m-sb-project__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One with no threads: its name steps back, its icon keeps the project's color. */
+.m-sb-project.is-empty .m-sb-project__name { color: var(--text-secondary); font-weight: 400; }
 .m-sb-project__count { color: var(--m-text-muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .m-sb-project__new {
   display: grid;

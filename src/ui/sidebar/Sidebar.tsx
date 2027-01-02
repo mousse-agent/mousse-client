@@ -357,9 +357,11 @@ function Collapsible({ title, count, open, onToggle, icon, label, children }: { 
   )
 }
 
-function ProjectGroup({ project, threads, lists, selectedId, lastThread, computer, expanded, onToggle, actions, hasOptions, onNewThread }: {
+function ProjectGroup({ project, threads, empty, lists, selectedId, lastThread, computer, expanded: open, onToggle, actions, hasOptions, onNewThread }: {
   project: ListProject
   threads: ListThread[]
+  /** It has no threads at all, not only none that pass the filter. */
+  empty: boolean
   lists: ComputerLists
   selectedId?: string
   lastThread?: UsedThread
@@ -373,15 +375,18 @@ function ProjectGroup({ project, threads, lists, selectedId, lastThread, compute
   const [all, setAll] = useState(false)
   const shown = all ? threads : threads.slice(0, PROJECT_PREVIEW_LIMIT)
   const busy = threads.some((thread) => lists.status[thread.id]?.state === 'processing')
+  // With no threads there is nothing to open: as on the desktop, a tap on the row starts one where this phone may.
+  const starts = empty && onNewThread ? () => onNewThread(project) : undefined
+  const expanded = open && !starts
   return (
-    <div className="m-sb-project" style={{ ['--project-hue' as string]: `var(--hue-${projectHue(project.id)})` }}>
+    <div className={`m-sb-project${empty ? ' is-empty' : ''}`} style={{ ['--project-hue' as string]: `var(--hue-${projectHue(project.id)})` }}>
       <div className="m-sb-project__head">
-        <button type="button" className="m-sb-project__row" aria-expanded={expanded} onClick={onToggle}>
+        <button type="button" className="m-sb-project__row" aria-expanded={starts ? undefined : expanded} onClick={starts ?? onToggle}>
           {expanded ? <FolderOpen size={17} className="m-sb-project__icon" aria-hidden="true" /> : <Folder size={17} className="m-sb-project__icon" aria-hidden="true" />}
           <span className="m-sb-project__name">{project.name}</span>
           {computer && <ComputerMark computer={computer} />}
           {!expanded && busy && <Loader2 size={14} className="m-sb-status m-sb-status--running m-sb-spin" aria-label="Working" />}
-          {!expanded && threads.length > 0 && <span className="m-sb-project__count">{threads.length}</span>}
+          {!expanded && (empty ? <span className="m-sb-project__count" aria-label="No threads">0</span> : threads.length > 0 && <span className="m-sb-project__count">{threads.length}</span>)}
         </button>
         {onNewThread && (
           <button type="button" className="m-sb-project__new" aria-label={`New thread in ${project.name}`} title="New thread" onClick={() => onNewThread(project)}>
@@ -1002,6 +1007,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, lastThread, 
                   key={project.id}
                   project={project}
                   threads={threads}
+                  empty={!found.byProject.has(project.id)}
                   lists={lists}
                   selectedId={selectedId}
                   lastThread={lastThread}

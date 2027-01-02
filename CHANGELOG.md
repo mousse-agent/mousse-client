@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Paste a key into a Group and the message box warns you that whoever reads it can use it. One tap takes it out.
 - When your bot asks before it sends something you asked for in a Group, the card says which Group and channel it was.
 - Tap the quote above a message in a bot's chat and the exact words it quotes light up, not the whole message.
+- A project without threads has a grey name and a 0 in its row. Tap it to start a thread there.
 - Projects with the most threads are on top, and the thread filter can show the threads in no project.
 - A thread's row shows how its pull requests stand, and its Pull request panel lists them all.
 - Pictures from the web now show in a bot's chat. The bot's computer fetches them, so the website never sees your phone.
