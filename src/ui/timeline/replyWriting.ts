@@ -130,6 +130,8 @@ export class ReplyWriter {
     else if (this.at > this.shown) {
       const to = this.stop(Math.ceil(this.at))
       if (to <= this.at + 8) this.shown = Math.max(this.shown, to)
+      // What has no end yet and goes on coming, as a long address or line of code: each piece waits for its rest once.
+      if (to < this.at) for (const piece of this.came) if (piece.to <= this.at && now - piece.at >= HOLD_MS) this.shown = Math.max(this.shown, piece.to)
     }
   }
 

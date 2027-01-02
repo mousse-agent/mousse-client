@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- In a thread, the words of a reply fade in as they come, and the page rises evenly with them instead of jumping by a line.
+- The words of a reply in a thread fade in as they come, and the page rises evenly instead of jumping line by line.
 - A message you send to your agent or a bot pops in at the end of the chat, and the chat glides up to make room for it.
 - While you select words in a chat, the page stays still, also when a reply is being written below.
 - The line that said "Writing" no longer stands under words that are being written.

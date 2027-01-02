@@ -101,6 +101,19 @@ describe('a reply written out', () => {
     for (const half of ['\n\nSome wor', '\n\n| a | b', '\n\n```ts\nconst']) expect(shownOf(half, 700)).toBe(half)
   })
 
+  it.each([
+    ['address', 'See https://example.com/', 'abcdef'],
+    ['line of code', '```js\nconst list = [', '10,20,'],
+    ['table row', 'So:\n\n| Name ', 'abc | '],
+  ])('goes on through a long %s that is still coming, never more than 0.7 s behind', (_name, start, piece) => {
+    const came = [{ at: 0, text: start }, ...Array.from({ length: 60 }, (_, index) => ({ at: 50 * (index + 1), text: start + piece.repeat(index + 1) }))]
+    const shows = play(new ReplyWriter(start, 0), came, { until: 3_050 })
+    for (const { at, text } of came) {
+      if (at > 2_350) break
+      expect(shows.find((show) => show.text.length >= text.length)?.at ?? Infinity, text).toBeLessThan(at + 700)
+    }
+  })
+
   it('goes character by character where words have no spaces', () => {
     const came = pieces('花园笔记在一个文件里，收获清单在另一个文件里。'.repeat(6), 12, 300)
     const shows = play(new ReplyWriter(came[0]!.text, 0), came, { until: 6_000 })
